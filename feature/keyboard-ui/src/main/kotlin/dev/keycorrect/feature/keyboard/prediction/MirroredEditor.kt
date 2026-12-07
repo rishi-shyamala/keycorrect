@@ -68,7 +68,7 @@ internal class MirroredEditor(
 
     override fun deleteSurroundingText(before: Int, after: Int) {
         delegate.deleteSurroundingText(before, after)
-        cache.dropBefore(before)
+        if (cache.beforeKnown) cache.dropBefore(before)
         cache.dropAfter(after)
     }
 

@@ -258,6 +258,8 @@ internal class PredictiveInput(
         if (!predictionOn) resetSwipe()
         if (was && !predictionOn) {
             finishAsTyped()
+            // Nothing reads the context while prediction is off; it is read afresh when it is back.
+            editor.reset()
             prompts.cancelNever()
         }
         val relevant =
