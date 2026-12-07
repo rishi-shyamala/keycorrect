@@ -53,6 +53,7 @@ data class ScoreBreakdown(
  * words, shortcuts and the literal. [dictionaryForm] is the word as stored (before the user's
  * capitalisation is applied to [text]); null for the literal and shortcuts.
  */
+@Suppress("LongParameterList") // A plain value holder; the flags default to false.
 class RankedCandidate(
     val text: String,
     val score: Float,

@@ -8,7 +8,7 @@
     <ID>ComplexCondition:LanguageModel.kt:LanguageModel$b &gt;= 0 &amp;&amp; (poolLp[b] &lt; lp || (poolLp[b] == lp &amp;&amp; poolIds[b] &gt; id))</ID>
     <ID>ComplexCondition:LanguageModel.kt:LanguageModel$i &gt; 0 &amp;&amp; i &lt; before.length &amp;&amp; Text.isWordChar(before[i - 1]) &amp;&amp; Text.isWordChar(before[i])</ID>
     <ID>ComplexCondition:WordAligner.kt:WordAligner$m &gt; MAX_WORD || m == 0 || m &lt; n - budget || m &gt; n + budget + maxCompletionChars</ID>
-    <ID>CyclomaticComplexMethod:AutocorrectPolicy.kt:AutocorrectPolicy$fun decide: AutocorrectDecision</ID>
+    <ID>CyclomaticComplexMethod:AutocorrectPolicy.kt:AutocorrectPolicy$private fun decideWord: AutocorrectDecision</ID>
     <ID>CyclomaticComplexMethod:ClassicEngine.kt:ClassicEngine$private fun predictNextWord: RankedPrediction</ID>
     <ID>CyclomaticComplexMethod:ClassicEngine.kt:ClassicEngine$private fun predictWord: RankedPrediction</ID>
     <ID>CyclomaticComplexMethod:LanguageModel.kt:LanguageModel$fun parseRightContext: Int</ID>
@@ -47,7 +47,7 @@
     <ID>MagicNumber:SpatialModel.kt:SpatialModel$0.5f</ID>
     <ID>MagicNumber:SpatialModel.kt:SpatialModel.Companion$0x80</ID>
     <ID>MagicNumber:TrieSearch.kt:TrieSearch$31</ID>
-    <ID>ReturnCount:AutocorrectPolicy.kt:AutocorrectPolicy$fun decide: AutocorrectDecision</ID>
+    <ID>ReturnCount:AutocorrectPolicy.kt:AutocorrectPolicy$private fun decideWord: AutocorrectDecision</ID>
     <ID>ReturnCount:AutocorrectPolicy.kt:AutocorrectPolicy$private fun eligible: Boolean</ID>
     <ID>ReturnCount:ClassicEngine.kt:ClassicEngine$private fun addContraction</ID>
     <ID>ReturnCount:ClassicEngine.kt:ClassicEngine$private fun capitalizedPronoun: RankedCandidate?</ID>

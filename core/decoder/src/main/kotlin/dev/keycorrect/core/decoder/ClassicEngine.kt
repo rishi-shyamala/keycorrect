@@ -501,12 +501,10 @@ class ClassicEngine(
         if (active || bonus.isNotEmpty()) {
             // The learned ranker score and the reranker bonus join the breakdown: one sum, one
             // sort.
+            val keepsRealWord =
+                (literalNode >= 0 || literalIsUser) && !config.autocorrect.lmReplacesRealWords
             val literalBonus =
-                if (
-                    bonus.isNotEmpty() &&
-                        (literalNode >= 0 || literalIsUser) &&
-                        !config.autocorrect.lmReplacesRealWords
-                ) {
+                if (bonus.isNotEmpty() && keepsRealWord) {
                     // A real word keeps at least the best candidate's bonus: the model may reorder
                     // the suggestions but never talk the autocorrect out of a correct spelling.
                     maxOf(bonus.bonusFor(text), maxFinite(bonus.values))
