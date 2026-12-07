@@ -28,7 +28,7 @@ internal class GestureRescorer(
     private val lexicon: UserLexicon,
     private val decoder: GestureDecoder,
 ) {
-    private var pers: Personalization? = null
+    private var pers: Personalization = Personalization.None
     private var bestLm = Float.NEGATIVE_INFINITY
     private var neural: FloatArray? = null
 
@@ -37,14 +37,14 @@ internal class GestureRescorer(
 
     /**
      * Scores the first [count] shortlist entries of [decoder] and returns them best first, or null
-     * when [stale] fires. [personalization] is null when the user has none. With [neuralScores]
+     * when [stale] fires. [personalization] is [Personalization.None] when the user has none. With [neuralScores]
      * (the encoder's log-likelihood of each entry) the score is the fused one of
      * [dev.keycorrect.core.decoder.NeuralSwipeConfig]; without, SHARK²'s own.
      */
     fun rescore(
         count: Int,
         request: GestureRequest,
-        personalization: Personalization?,
+        personalization: Personalization,
         stale: () -> Boolean,
         neuralScores: FloatArray? = null,
     ): List<Candidate>? {
@@ -72,10 +72,10 @@ internal class GestureRescorer(
             id >= 0 -> {
                 // Dictionary casing (lowercase, "I", "Monday", ...) unless the user prefers one.
                 val form = dictionary.word(id)
-                surface = pers?.preferredCasing(Text.key(form)) ?: form
+                surface = pers.preferredCasing(Text.key(form)) ?: form
             }
             user >= 0 && ids.isEmpty() -> {
-                surface = lexicon.surface(user).takeUnless { pers?.isBlocked(it) == true }
+                surface = lexicon.surface(user).takeUnless { pers.isBlocked(it) }
                 source = CandidateSource.UserDictionary
                 bestLm = lm.blend(config.user.wordLogProb, lexicon.surface(user))
             }
@@ -110,7 +110,7 @@ internal class GestureRescorer(
         for (id in ids) {
             val excluded = dictionary.flags(id) and EXCLUDED_FLAGS != 0
             val word = dictionary.word(id)
-            if (!excluded && pers?.isBlocked(word) != true) {
+            if (!excluded && !pers.isBlocked(word)) {
                 val v = lm.blend(lm.baseLogProb(id), word)
                 if (v > bestLm) {
                     bestLm = v

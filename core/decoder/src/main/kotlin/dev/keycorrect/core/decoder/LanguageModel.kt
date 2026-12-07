@@ -66,8 +66,8 @@ internal class LanguageModel(private val dict: Dictionary, private val config: S
         return nextMemo
     }
 
-    /** Binds [p] (null for none) for the following requests; call before [setContext]. */
-    fun bindPersonalization(p: Personalization?, cfg: UserDataConfig) {
+    /** Binds [p] ([Personalization.None] for none) for the following requests; call before [setContext]. */
+    fun bindPersonalization(p: Personalization, cfg: UserDataConfig) {
         weightMin = cfg.userNgramWeightMin
         weightMax = max(cfg.userNgramWeightMin, cfg.userNgramWeightMax)
         user = if (p === Personalization.None || weightMax <= 0f) null else p

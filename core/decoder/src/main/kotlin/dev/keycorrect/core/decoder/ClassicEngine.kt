@@ -147,7 +147,11 @@ class ClassicEngine(
 
     // Per-decode personalization state (set under the predictRanked lock).
     private var pers: Personalization = Personalization.None
-    private var active = false
+
+    /** Whether anything is learned; only used to skip work, never to gate a result. */
+    private val active: Boolean
+        get() = pers !== Personalization.None
+
     private var bucket = ""
     private var gateDelta = 0f
 
@@ -237,9 +241,8 @@ class ClassicEngine(
         val ranked =
             if (count > 0) {
                 pers = personalization()
-                active = pers !== Personalization.None
                 lm.bindPersonalization(pers, config.user)
-                rescorer.rescore(count, request, pers.takeIf { active }, stale, scores)
+                rescorer.rescore(count, request, pers, stale, scores)
             } else {
                 null
             }
@@ -383,7 +386,7 @@ class ClassicEngine(
     /** Preferred surface for [form] after the literal's casing, see class docs. */
     private fun shaped(form: String, literal: String): String {
         val cased = Casing.apply(form, literal)
-        if (!active || literal.any { it.isUpperCase() }) return cased
+        if (literal.any { it.isUpperCase() }) return cased
         return pers.preferredCasing(Text.key(form)) ?: cased
     }
 
@@ -399,8 +402,7 @@ class ClassicEngine(
     ): RankedPrediction {
         if (stale()) return RankedPrediction.Empty
         pers = personalization()
-        active = pers !== Personalization.None
-        gateDelta = if (active) pers.phraseGateDelta else 0f
+        gateDelta = pers.phraseGateDelta
         lm.bindPersonalization(pers, config.user)
         bucket =
             if (active) {
@@ -561,8 +563,8 @@ class ClassicEngine(
                         field = field,
                         allowed = request.autocorrectAllowed,
                         sentenceInitial = sentenceInitial,
-                        thresholdDelta = if (active) pers.autocorrectThresholdDelta else 0f,
-                        isSuppressed = { active && pers.isSuppressed(text, it) },
+                        thresholdDelta = pers.autocorrectThresholdDelta,
+                        isSuppressed = { pers.isSuppressed(text, it) },
                     ),
                     random ?: wordRandom(text, request.context.before),
                 )
@@ -631,7 +633,7 @@ class ClassicEngine(
     ): RankedCandidate? {
         val found =
             if (config.split.enabled && splits.applies(key)) {
-                splits.best(key) { active && pers.isBlocked(it) }
+                splits.best(key) { pers.isBlocked(it) }
             } else null
         return found?.let { splitFrom(it, literal, right, spatial) }
     }
@@ -690,7 +692,7 @@ class ClassicEngine(
                 sentenceInitial = sentenceInitial,
             )
         val allowed =
-            autocorrectPolicy.allowsSplit(input) && !(active && pers.isSuppressed(text, split.text))
+            autocorrectPolicy.allowsSplit(input) && !pers.isSuppressed(text, split.text)
         val bestWord = ranked.firstOrNull { !it.isSplit && it.breakdown.completionChars == 0 }
         val rival =
             maxOf(
@@ -757,7 +759,7 @@ class ClassicEngine(
                 val id = dictionary.wordIdAt(node, j)
                 if (dictionary.flags(id) and EXCLUDED_FLAGS != 0) continue
                 val word = dictionary.word(id)
-                if (active && pers.isBlocked(word)) continue
+                if (pers.isBlocked(word)) continue
                 val base = lm.baseLogProb(id)
                 val v = lm.blend(base, word)
                 if (v > bestLm) {
@@ -780,7 +782,7 @@ class ClassicEngine(
                     completionChars = search.resultExtra[k],
                     source = CandidateSource.Dictionary,
                     userLm = bestLm - bestBase,
-                    correctionBias = if (active) bias(literal, surface) else 0f,
+                    correctionBias = bias(literal, surface),
                 )
             out.add(
                 RankedCandidate(
@@ -807,7 +809,7 @@ class ClassicEngine(
             if (lexicon.isInDictionary(u)) continue
             val userKey = lexicon.key(u)
             if (userKey == literalKey || !aligner.align(scorer, userKey, budget)) continue
-            if (active && pers.isBlocked(lexicon.surface(u))) continue
+            if (pers.isBlocked(lexicon.surface(u))) continue
             val userLm = lm.blend(config.user.wordLogProb, lexicon.surface(u))
             val surface = Casing.apply(lexicon.surface(u), literal)
             val breakdown =
@@ -820,7 +822,7 @@ class ClassicEngine(
                     completionChars = aligner.resultExtra,
                     source = CandidateSource.UserDictionary,
                     userLm = userLm - config.user.wordLogProb,
-                    correctionBias = if (active) bias(literal, surface) else 0f,
+                    correctionBias = bias(literal, surface),
                 )
             out.add(
                 RankedCandidate(
@@ -849,7 +851,7 @@ class ClassicEngine(
     ) {
         if (!config.autocorrect.contractions || key.any { Text.isApostrophe(it) }) return
         val entry = contractions.lookup(key) ?: return
-        if (active && pers.isBlocked(entry.surface)) return
+        if (pers.isBlocked(entry.surface)) return
         val existing = ranked.indexOfFirst { it.wordId == entry.id }
         val base = if (existing >= 0) ranked[existing].breakdown else null
         val breakdown =
@@ -892,7 +894,7 @@ class ClassicEngine(
         val fixed = "I" + key.substring(1)
         val id = dictionary.wordId(fixed)
         if (id < 0 || fixed == text) return null
-        if (active && (pers.isBlocked(fixed) || pers.isSuppressed(text, fixed))) return null
+        if (pers.isBlocked(fixed) || pers.isSuppressed(text, fixed)) return null
         val score = maxOf(literal.score, best?.score ?: literal.score) + 1f
         return RankedCandidate(
             fixed,
@@ -915,7 +917,7 @@ class ClassicEngine(
         val out = ArrayList<RankedCandidate>(count)
         for (j in 0 until count) {
             var word = dictionary.word(nextIds[j])
-            if (active) pers.preferredCasing(Text.key(word))?.let { word = it }
+            pers.preferredCasing(Text.key(word))?.let { word = it }
             if (sentenceStart && word == word.lowercase()) word = Text.capitalizeFirst(word)
             if (!seen.add(word.lowercase())) continue
             val lp = nextLogProbs[j]
