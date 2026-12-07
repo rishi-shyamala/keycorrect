@@ -1,0 +1,1 @@
+{"buckets":[{"touchKey":"qwerty/p/en","words":40,"keys":[{"char":97,"samples":30,"weight":25.0,"sumX":1.0,"sumY":2.0,"sumXX":3.0,"sumYY":4.0,"lastActiveMillis":5},{"char":98,"samples":1,"weight":1.0,"sumX":1.0,"sumY":1.0,"sumXX":1.0,"sumYY":1.0,"lastActiveMillis":0}]},{"touchKey":"empty","words":0,"keys":[]}]}

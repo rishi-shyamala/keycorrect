@@ -1,5 +1,16 @@
 package dev.keycorrect.core.transfer
 
+import dev.keycorrect.core.learning.model.BlockRow
+import dev.keycorrect.core.learning.model.CandidateWordRow
+import dev.keycorrect.core.learning.model.CasingRow
+import dev.keycorrect.core.learning.model.CorrectionRow
+import dev.keycorrect.core.learning.model.KeepRow
+import dev.keycorrect.core.learning.model.NgramRow
+import dev.keycorrect.core.learning.model.OutcomeRow
+import dev.keycorrect.core.learning.model.SentenceRow
+import dev.keycorrect.core.learning.model.SuppressionRow
+import dev.keycorrect.core.learning.model.TuneRow
+import dev.keycorrect.core.learning.model.UserWordRow
 import kotlinx.serialization.Serializable
 
 /*
@@ -108,22 +119,6 @@ data class DictWord(
     val updatedAt: Long = 0,
 )
 
-/**
- * The learning model's own user-word row (`UserWordRow`): [reason] is the ordinal of its add
- * reason, [removed] a tombstone (never auto-promoted again).
- */
-@Serializable
-data class LearnedWord(
-    val key: String,
-    val word: String,
-    val reason: Int = 0,
-    val createdAtMillis: Long = 0,
-    val removed: Boolean = false,
-    val preExisting: Boolean = false,
-)
-
-@Serializable data class BlockedWord(val word: String, val createdAtMillis: Long = 0)
-
 /** A text shortcut; [mode] is `SUGGEST` or `AUTO_EXPAND`. */
 @Serializable
 data class ShortcutEntry(
@@ -137,71 +132,10 @@ data class ShortcutEntry(
 @Serializable
 data class DictionarySection(
     val words: List<DictWord> = emptyList(),
-    val learnedWords: List<LearnedWord> = emptyList(),
-    val blockedWords: List<BlockedWord> = emptyList(),
+    val learnedWords: List<UserWordRow> = emptyList(),
+    val blockedWords: List<BlockRow> = emptyList(),
     val shortcuts: List<ShortcutEntry> = emptyList(),
 )
-
-/** An n-gram of order 1..3; [key] is the words joined by a space. */
-@Serializable
-data class NgramEntry(
-    val order: Int,
-    val key: String,
-    val weight: Double,
-    val lastActiveMillis: Long = 0,
-)
-
-/** Correction memory; [bucket] "" is the global cell. */
-@Serializable
-data class CorrectionEntry(
-    val typed: String,
-    val target: String,
-    val bucket: String = "",
-    val score: Double,
-    val lastActiveMillis: Long = 0,
-)
-
-/** Built-in tune cell (core/learning `TuneRow`): the score of [word] after [prev]. */
-@Serializable
-data class TuneEntry(
-    val prev: String,
-    val word: String,
-    val score: Double,
-    val lastActiveMillis: Long = 0,
-)
-
-@Serializable
-data class SuppressionEntry(val typed: String, val target: String, val createdAtMillis: Long = 0)
-
-/** A candidate new word the model is still gathering evidence for. */
-@Serializable
-data class CandidateEntry(
-    val key: String,
-    val word: String,
-    val commitWeight: Double,
-    val firstSeenMillis: Long = 0,
-    val lastSeenMillis: Long = 0,
-)
-
-@Serializable data class CasingEntry(val key: String, val surface: String, val count: Double)
-
-/** Undone-autocorrection counts; [corrected] "" is the count for the typed word overall. */
-@Serializable
-data class KeepEntry(
-    val typed: String,
-    val corrected: String = "",
-    val count: Int,
-    val firstMillis: Long = 0,
-    val lastMillis: Long = 0,
-)
-
-/** A kept recent sentence (decision D10: 7 days, non-sensitive fields only). */
-@Serializable
-data class SentenceEntry(val sessionId: Long = 0, val text: String, val timeMillis: Long)
-
-/** An autocorrect/phrase outcome (see core/learning `OutcomeRow`). */
-@Serializable
-data class OutcomeEntry(val kind: Int, val timeMillis: Long, val a: Int, val b: Int = 0)
 
 @Serializable
 data class EmojiRecent(val emoji: String, val base: String, val lastUsed: Long, val useCount: Int)
@@ -211,21 +145,21 @@ data class EmojiVariant(val base: String, val variant: String, val updatedAt: Lo
 
 @Serializable
 data class LearningSection(
-    /** The model's active clock; [NgramEntry.lastActiveMillis] and friends are relative to it. */
+    /** The model's active clock; [NgramRow.lastActiveMillis] and friends are relative to it. */
     val activeClockMillis: Long = 0,
-    val ngrams: List<NgramEntry> = emptyList(),
-    val corrections: List<CorrectionEntry> = emptyList(),
+    val ngrams: List<NgramRow> = emptyList(),
+    val corrections: List<CorrectionRow> = emptyList(),
     /** Built-in tune overlay (N-26); absent in older backups. */
-    val tune: List<TuneEntry> = emptyList(),
+    val tune: List<TuneRow> = emptyList(),
     /** Lifetime counters for the LLM-tuning readiness note (N-27); absent in older backups. */
     val wordsLearned: Long = 0,
     val contextCorrections: Long = 0,
-    val suppressions: List<SuppressionEntry> = emptyList(),
-    val candidates: List<CandidateEntry> = emptyList(),
-    val casing: List<CasingEntry> = emptyList(),
-    val keeps: List<KeepEntry> = emptyList(),
-    val sentences: List<SentenceEntry> = emptyList(),
-    val outcomes: List<OutcomeEntry> = emptyList(),
+    val suppressions: List<SuppressionRow> = emptyList(),
+    val candidates: List<CandidateWordRow> = emptyList(),
+    val casing: List<CasingRow> = emptyList(),
+    val keeps: List<KeepRow> = emptyList(),
+    val sentences: List<SentenceRow> = emptyList(),
+    val outcomes: List<OutcomeRow> = emptyList(),
     /** Live ranker weights (checkpoint -1), index order; empty when nothing was learned. */
     val rankerWeights: List<Double> = emptyList(),
     val rankerUpdates: Long = 0,

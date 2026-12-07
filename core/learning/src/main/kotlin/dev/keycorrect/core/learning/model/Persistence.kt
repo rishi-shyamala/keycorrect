@@ -3,6 +3,7 @@ package dev.keycorrect.core.learning.model
 import dev.keycorrect.core.engineapi.FieldClass
 import dev.keycorrect.core.learning.LearningUpdate
 import dev.keycorrect.core.learning.TouchSample
+import kotlinx.serialization.Serializable
 
 /*
  * Persistence boundary of the personal models (docs/PLAN.md §6.4). Everything is plain rows of
@@ -11,62 +12,70 @@ import dev.keycorrect.core.learning.TouchSample
  */
 
 /** One n-gram: [order] 1..3, [key] = words joined by a single space (already normalised). */
+@Serializable
 data class NgramRow(
     val order: Int,
     val key: String,
     val weight: Double,
     /** Active-clock millis at which [weight] was valid. */
-    val lastActiveMillis: Long,
+    val lastActiveMillis: Long = 0,
 )
 
 /** Correction memory cell; [bucket] "" is the bucket-free (global) cell. */
+@Serializable
 data class CorrectionRow(
     val typed: String,
     val target: String,
-    val bucket: String,
+    val bucket: String = "",
     val score: Double,
-    val lastActiveMillis: Long,
+    val lastActiveMillis: Long = 0,
 )
 
 /** Built-in tune cell: [score] of the word [word] after [prev] (normalised keys). */
+@Serializable
 data class TuneRow(
     val prev: String,
     val word: String,
     val score: Double,
-    val lastActiveMillis: Long,
+    val lastActiveMillis: Long = 0,
 )
 
-data class SuppressionRow(val typed: String, val target: String, val createdAtMillis: Long)
+@Serializable
+data class SuppressionRow(val typed: String, val target: String, val createdAtMillis: Long = 0)
 
-data class BlockRow(val word: String, val createdAtMillis: Long)
+@Serializable data class BlockRow(val word: String, val createdAtMillis: Long = 0)
 
 /**
  * A user dictionary word. [reason] = ordinal of [LearningUpdate.AddUserWord.Reason]. [removed] rows
  * are tombstones (the user removed the word; it is never auto-promoted again).
  */
+@Serializable
 data class UserWordRow(
     val key: String,
     val word: String,
-    val reason: Int,
-    val createdAtMillis: Long,
-    val removed: Boolean,
+    val reason: Int = 0,
+    val createdAtMillis: Long = 0,
+    val removed: Boolean = false,
     /** The app's store already had the word when the model added it (see Lexicon.UserWord). */
     val preExisting: Boolean = false,
 )
 
+@Serializable
 data class CandidateWordRow(
     val key: String,
     val word: String,
     val commitWeight: Double,
-    val firstSeenMillis: Long,
-    val lastSeenMillis: Long,
+    val firstSeenMillis: Long = 0,
+    val lastSeenMillis: Long = 0,
 )
 
+@Serializable
 data class CandidateSessionRow(val key: String, val sessionId: Long, val weight: Double)
 
-data class CasingRow(val key: String, val surface: String, val count: Double)
+@Serializable data class CasingRow(val key: String, val surface: String, val count: Double)
 
 /** Touch statistics of one key: decayed weighted sums (mean = sumX / weight). */
+@Serializable
 data class TouchRow(
     val touchKey: String,
     /** Key character as a UTF-16 code. */
@@ -81,36 +90,40 @@ data class TouchRow(
     val lastActiveMillis: Long,
 )
 
-data class TouchProfileRow(val touchKey: String, val words: Int)
+@Serializable data class TouchProfileRow(val touchKey: String, val words: Int)
 
 /** Ranker weight [index]; [checkpointMillis] = -1 for the live weights, else a checkpoint time. */
+@Serializable
 data class RankerWeightRow(val checkpointMillis: Long, val index: Int, val value: Double)
 
 /**
  * [kind] 0 = autocorrect outcome (a = 1 reverted / 0 kept), 1 = phrase feedback (a offered, b
  * accepted).
  */
-data class OutcomeRow(val kind: Int, val timeMillis: Long, val a: Int, val b: Int)
+@Serializable data class OutcomeRow(val kind: Int, val timeMillis: Long, val a: Int, val b: Int = 0)
 
-data class SentenceRow(val sessionId: Long, val text: String, val timeMillis: Long)
+@Serializable
+data class SentenceRow(val sessionId: Long = 0, val text: String, val timeMillis: Long)
 
 /**
  * Keeps of a reverted autocorrection (rows 6/7). [corrected] "" = the count for the typed word over
  * every correction of it; otherwise the count for that (typed, corrected) pair. [typed] and
  * [corrected] are surface forms (apostrophes folded); lookups normalise them.
  */
+@Serializable
 data class KeepRow(
     val typed: String,
-    val corrected: String,
+    val corrected: String = "",
     val count: Int,
-    val firstMillis: Long,
-    val lastMillis: Long,
+    val firstMillis: Long = 0,
+    val lastMillis: Long = 0,
 )
 
 /** A user-dictionary add the app has not yet confirmed to have stored. */
-data class PendingAddRow(val word: String, val reason: Int)
+@Serializable data class PendingAddRow(val word: String, val reason: Int)
 
 /** Complete model state as rows. Lists are sorted so equal states compare equal. */
+@Serializable
 data class PersistedLearning(
     val formatVersion: Int = FORMAT_VERSION,
     val activeClockMillis: Long = 0,

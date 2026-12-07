@@ -1,5 +1,14 @@
 package dev.keycorrect.core.transfer
 
+import dev.keycorrect.core.learning.model.BlockRow
+import dev.keycorrect.core.learning.model.CandidateWordRow
+import dev.keycorrect.core.learning.model.CasingRow
+import dev.keycorrect.core.learning.model.CorrectionRow
+import dev.keycorrect.core.learning.model.KeepRow
+import dev.keycorrect.core.learning.model.NgramRow
+import dev.keycorrect.core.learning.model.SentenceRow
+import dev.keycorrect.core.learning.model.TuneRow
+import dev.keycorrect.core.learning.model.UserWordRow
 import java.util.Locale
 
 /*
@@ -50,7 +59,7 @@ object Merge {
         }
 
     /** A removed tombstone on either side wins: the word stays removed. */
-    fun learnedWords(existing: List<LearnedWord>, incoming: List<LearnedWord>): List<LearnedWord> =
+    fun learnedWords(existing: List<UserWordRow>, incoming: List<UserWordRow>): List<UserWordRow> =
         combine(existing, incoming, { it.key }) { e, w ->
             e.copy(
                 removed = e.removed || w.removed,
@@ -59,7 +68,7 @@ object Merge {
         }
 
     /** Union by case-insensitive word; the earliest block time is kept. */
-    fun blocked(existing: List<BlockedWord>, incoming: List<BlockedWord>): List<BlockedWord> =
+    fun blocked(existing: List<BlockRow>, incoming: List<BlockRow>): List<BlockRow> =
         // All through the merge path, so duplicates already in [existing] fold the same way.
         combine(emptyList(), existing + incoming, { lower(it.word) }) { e, b ->
             e.copy(createdAtMillis = earliest(e.createdAtMillis, b.createdAtMillis))
@@ -111,10 +120,10 @@ object Merge {
         )
 
     fun ngrams(
-        existing: List<NgramEntry>,
-        incoming: List<NgramEntry>,
+        existing: List<NgramRow>,
+        incoming: List<NgramRow>,
         aging: Aging,
-    ): List<NgramEntry> =
+    ): List<NgramRow> =
         combine(existing, incoming, { it.order to it.key }) { a, b ->
             val last = maxOf(a.lastActiveMillis, b.lastActiveMillis)
             a.copy(
@@ -126,10 +135,10 @@ object Merge {
         }
 
     fun corrections(
-        existing: List<CorrectionEntry>,
-        incoming: List<CorrectionEntry>,
+        existing: List<CorrectionRow>,
+        incoming: List<CorrectionRow>,
         aging: Aging,
-    ): List<CorrectionEntry> =
+    ): List<CorrectionRow> =
         combine(existing, incoming, { Triple(it.typed, it.target, it.bucket) }) { a, b ->
             val last = maxOf(a.lastActiveMillis, b.lastActiveMillis)
             a.copy(
@@ -141,10 +150,10 @@ object Merge {
         }
 
     fun tune(
-        existing: List<TuneEntry>,
-        incoming: List<TuneEntry>,
+        existing: List<TuneRow>,
+        incoming: List<TuneRow>,
         aging: Aging,
-    ): List<TuneEntry> =
+    ): List<TuneRow> =
         combine(existing, incoming, { it.prev to it.word }) { a, b ->
             val last = maxOf(a.lastActiveMillis, b.lastActiveMillis)
             a.copy(
@@ -156,9 +165,9 @@ object Merge {
         }
 
     fun candidates(
-        existing: List<CandidateEntry>,
-        incoming: List<CandidateEntry>,
-    ): List<CandidateEntry> =
+        existing: List<CandidateWordRow>,
+        incoming: List<CandidateWordRow>,
+    ): List<CandidateWordRow> =
         combine(existing, incoming, { it.key }) { a, b ->
             a.copy(
                 commitWeight = a.commitWeight + b.commitWeight,
@@ -167,12 +176,12 @@ object Merge {
             )
         }
 
-    fun casing(existing: List<CasingEntry>, incoming: List<CasingEntry>): List<CasingEntry> =
+    fun casing(existing: List<CasingRow>, incoming: List<CasingRow>): List<CasingRow> =
         combine(existing, incoming, { it.key to it.surface }) { a, b ->
             a.copy(count = a.count + b.count)
         }
 
-    fun keeps(existing: List<KeepEntry>, incoming: List<KeepEntry>): List<KeepEntry> =
+    fun keeps(existing: List<KeepRow>, incoming: List<KeepRow>): List<KeepRow> =
         combine(existing, incoming, { it.typed to it.corrected }) { a, b ->
             a.copy(
                 count = a.count + b.count,
@@ -183,9 +192,9 @@ object Merge {
 
     /** Union by text, oldest first. Session ids are per device, so they are not compared. */
     fun sentences(
-        existing: List<SentenceEntry>,
-        incoming: List<SentenceEntry>,
-    ): List<SentenceEntry> = (existing + incoming).distinctBy { it.text }.sortedBy { it.timeMillis }
+        existing: List<SentenceRow>,
+        incoming: List<SentenceRow>,
+    ): List<SentenceRow> = (existing + incoming).distinctBy { it.text }.sortedBy { it.timeMillis }
 
     /** Counts add, newest use wins; the [MAX_EMOJI_RECENTS] most recent are kept. */
     fun emojiRecents(existing: List<EmojiRecent>, incoming: List<EmojiRecent>): List<EmojiRecent> =
