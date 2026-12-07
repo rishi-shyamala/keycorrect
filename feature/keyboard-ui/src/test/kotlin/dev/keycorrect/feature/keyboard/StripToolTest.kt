@@ -329,7 +329,7 @@ class StripToolTest {
         start()
         clipboard.fresh = clip(1, "copied")
         assertThat(controller.stripBusy).isTrue()
-        controller.dismissClipChip(1)
+        controller.clipboards.dismissClipChip(1)
         assertThat(controller.stripBusy).isFalse()
     }
 

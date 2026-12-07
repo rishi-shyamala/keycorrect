@@ -322,7 +322,7 @@ class PhysicalKeyboardTest {
     fun enterInTheEmojiSearchGoesToTheSearchNotTheApp() {
         start()
         controller.showPanel(KeyboardPanel.Emoji)
-        controller.openEmojiSearch()
+        controller.emojiActions.openEmojiSearch()
         val enter = physicalKeyFor(KeyEvent.KEYCODE_ENTER, '\n'.code, false, false, false)
         assertThat(controller.onPhysicalKey(enter)).isTrue()
     }

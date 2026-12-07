@@ -59,7 +59,7 @@ import kotlinx.coroutines.launch
 /**
  * The emoji panel (docs/archive/PHASE4.md, PR B), in the place of the keys and as tall as they are:
  * category tabs, a grid of the selected category, and a bar with ABC, search and backspace. A tap
- * inserts through [KeyboardController.onEmojiTap]; a long press on an emoji with variants offers
+ * inserts through [EmojiPanelController.onEmojiTap]; a long press on an emoji with variants offers
  * them. While the catalog loads a short message is shown. [onPress] is the key feedback.
  */
 @Composable
@@ -107,7 +107,7 @@ internal fun EmojiPanel(
                 onPick = { variant ->
                     popup = null
                     onPress()
-                    controller.onEmojiVariantPicked(state.emoji, variant)
+                    controller.emojiActions.onEmojiVariantPicked(state.emoji, variant)
                 },
                 onDismiss = { popup = null },
             )
@@ -276,7 +276,7 @@ private fun EmojiBottomBar(
             modifier = Modifier.width(BAR_BUTTON_WIDTH),
         ) {
             onPress()
-            controller.openEmojiSearch()
+            controller.emojiActions.openEmojiSearch()
         }
         Box(Modifier.weight(1f))
         BackspaceButton(controller, onPress, Modifier.width(ABC_WIDTH))

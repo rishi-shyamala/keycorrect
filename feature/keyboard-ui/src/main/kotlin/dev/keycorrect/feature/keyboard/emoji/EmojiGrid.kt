@@ -123,7 +123,7 @@ private class CellPosition {
 private fun EmojiCellView(cell: EmojiCell, actions: CellActions, paint: Paint) {
     val emoji = cell.emoji
     val controller = actions.controller
-    val value = cell.value ?: controller.emojiValue(emoji)
+    val value = cell.value ?: controller.emojiActions.emojiValue(emoji)
     val position = remember { CellPosition() }
     val hasVariants = emoji.variants.isNotEmpty()
     val openVariants = {
@@ -134,8 +134,8 @@ private fun EmojiCellView(cell: EmojiCell, actions: CellActions, paint: Paint) {
     }
     val tap = {
         actions.onPress()
-        if (cell.value != null) controller.onEmojiPicked(value, emoji.value)
-        else controller.onEmojiTap(emoji)
+        if (cell.value != null) controller.emojiActions.onEmojiPicked(value, emoji.value)
+        else controller.emojiActions.onEmojiTap(emoji)
     }
     val variantsLabel = stringResource(R.string.emoji_variants_action)
     // Read once per paint, not per draw (fontMetrics allocates).
@@ -208,7 +208,7 @@ internal fun KaomojiGrid(
                                 role = Role.Button
                             ) {
                                 onPress()
-                                controller.onEmojiPicked(text, text, record = false)
+                                controller.emojiActions.onEmojiPicked(text, text, record = false)
                             },
                         contentAlignment = Alignment.Center,
                     ) {

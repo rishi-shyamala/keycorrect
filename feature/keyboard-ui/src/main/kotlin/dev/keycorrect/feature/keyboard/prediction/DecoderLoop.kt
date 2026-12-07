@@ -37,6 +37,7 @@ import java.util.concurrent.atomic.AtomicReference
  * a result back to the main thread, where [submit]'s callback runs. Failures inside the predictor
  * are logged by type only (messages could carry typed text) and produce no result.
  */
+@Suppress("TooManyFunctions") // one entry point per kind of request; the plumbing is shared
 class DecoderLoop(
     private val executor: Executor,
     private val postToMain: (Runnable) -> Unit,
@@ -75,24 +76,13 @@ class DecoderLoop(
     fun submit(request: PredictRequest, onResult: (PredictResult) -> Unit) {
         if (predictor() == null) return
         val seq = request.sequence
-        outstanding.incrementAndGet()
-        try {
-            executor.execute {
-                try {
-                    if (counter.get() != seq) return@execute
-                    val result = decode(request) ?: return@execute
-                    completed.set(result)
-                    if (counter.get() != seq) return@execute
-                    postToMain { onResult(result) }
-                    if (request.engineAllowed) refine(request, result, seq, onResult)
-                } finally {
-                    outstanding.decrementAndGet()
-                    synchronized(monitor) { monitor.notifyAll() }
-                }
-            }
-        } catch (e: RuntimeException) {
-            outstanding.decrementAndGet()
-            throw e
+        runCounted {
+            if (counter.get() != seq) return@runCounted
+            val result = decode(request) ?: return@runCounted
+            completed.set(result)
+            if (counter.get() != seq) return@runCounted
+            postToMain { onResult(result) }
+            if (request.engineAllowed) refine(request, result, seq, onResult)
         }
     }
 
@@ -133,22 +123,11 @@ class DecoderLoop(
     fun submitGesture(request: GestureRequest, onResult: (PredictResult) -> Unit) {
         if (predictor() == null) return
         val seq = request.sequence
-        outstanding.incrementAndGet()
-        try {
-            executor.execute {
-                try {
-                    if (counter.get() != seq) return@execute
-                    val result = decodeGesture(request) ?: return@execute
-                    if (counter.get() != seq) return@execute
-                    postToMain { onResult(result) }
-                } finally {
-                    outstanding.decrementAndGet()
-                    synchronized(monitor) { monitor.notifyAll() }
-                }
-            }
-        } catch (e: RuntimeException) {
-            outstanding.decrementAndGet()
-            throw e
+        runCounted {
+            if (counter.get() != seq) return@runCounted
+            val result = decodeGesture(request) ?: return@runCounted
+            if (counter.get() != seq) return@runCounted
+            postToMain { onResult(result) }
         }
     }
 
@@ -163,23 +142,14 @@ class DecoderLoop(
         if (predictor() == null) return null
         val seq = request.sequence
         val pending = FinalGesture(seq)
-        outstanding.incrementAndGet()
-        try {
-            executor.execute {
-                try {
-                    val result = if (counter.get() == seq) decodeGesture(request) else null
-                    pending.complete(result) { cb, r ->
-                        if (counter.get() == seq) postToMain { cb(r) }
-                    }
-                } finally {
-                    outstanding.decrementAndGet()
-                    synchronized(monitor) { monitor.notifyAll() }
-                }
+        runCounted(
+            onRejected = {
+                Log.w(TAG, "Gesture decode rejected: ${it.javaClass.name}")
+                pending.complete(null) { _, _ -> }
             }
-        } catch (e: RuntimeException) {
-            outstanding.decrementAndGet()
-            Log.w(TAG, "Gesture decode rejected: ${e.javaClass.name}")
-            pending.complete(null) { _, _ -> }
+        ) {
+            val result = if (counter.get() == seq) decodeGesture(request) else null
+            pending.complete(result) { cb, r -> if (counter.get() == seq) postToMain { cb(r) } }
         }
         return pending
     }
@@ -236,38 +206,61 @@ class DecoderLoop(
     private fun current(sequence: Long): PredictResult? =
         completed.get()?.takeIf { it.sequence == sequence }
 
-    private fun decode(request: PredictRequest): PredictResult? {
-        val p = predictor() ?: return null
-        val seq = request.sequence
-        val start = System.nanoTime()
-        val result =
-            try {
-                p.predict(request) { counter.get() != seq }
-                    .let {
-                        if (it.sequence == seq) it else it.copy(sequence = seq)
-                    }
-            } catch (e: Exception) {
-                Log.w(TAG, "Prediction failed: ${e.javaClass.name}")
-                return null
+    /**
+     * Runs [task] on the decoder thread, counted in [outstanding] until it ends so a separator can
+     * wait for it. A rejected execution is uncounted and handed to [onRejected] (default: rethrow).
+     */
+    private fun runCounted(
+        onRejected: (RuntimeException) -> Unit = { throw it },
+        task: () -> Unit,
+    ) {
+        outstanding.incrementAndGet()
+        try {
+            executor.execute {
+                try {
+                    task()
+                } finally {
+                    outstanding.decrementAndGet()
+                    synchronized(monitor) { monitor.notifyAll() }
+                }
             }
-        latency.record((System.nanoTime() - start) / NANOS_PER_MICRO)
-        return result
+        } catch (e: RuntimeException) {
+            outstanding.decrementAndGet()
+            onRejected(e)
+        }
     }
 
-    @Suppress("ReturnCount") // no predictor / failure exits
-    private fun decodeGesture(request: GestureRequest): PredictResult? {
+    private fun decode(request: PredictRequest): PredictResult? =
+        decodeWith(request.sequence, latency, "Prediction") { p, stale ->
+            p.predict(request, stale)
+        }
+
+    private fun decodeGesture(request: GestureRequest): PredictResult? =
+        decodeWith(request.sequence, gestureLatency, "Gesture decode") { p, stale ->
+            p.predictGesture(request, stale)
+        }
+
+    /**
+     * One predictor call stamped with [seq], timed into [stats]; null without a predictor or on
+     * failure.
+     */
+    private fun decodeWith(
+        seq: Long,
+        stats: LatencyStats,
+        what: String,
+        call: (Predictor, () -> Boolean) -> PredictResult,
+    ): PredictResult? {
         val p = predictor() ?: return null
-        val seq = request.sequence
         val start = System.nanoTime()
         val result =
             try {
-                p.predictGesture(request) { counter.get() != seq }
+                call(p) { counter.get() != seq }
                     .let { if (it.sequence == seq) it else it.copy(sequence = seq) }
             } catch (e: Exception) {
-                Log.w(TAG, "Gesture decode failed: ${e.javaClass.name}")
-                return null
+                Log.w(TAG, "$what failed: ${e.javaClass.name}")
+                null
             }
-        gestureLatency.record((System.nanoTime() - start) / NANOS_PER_MICRO)
+        if (result != null) stats.record((System.nanoTime() - start) / NANOS_PER_MICRO)
         return result
     }
 

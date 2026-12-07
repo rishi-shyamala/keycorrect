@@ -53,7 +53,7 @@ class EmojiControllerTest {
 
     private fun openSearch() {
         controller.showPanel(KeyboardPanel.Emoji)
-        controller.openEmojiSearch()
+        controller.emojiActions.openEmojiSearch()
     }
 
     private val password = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -63,7 +63,7 @@ class EmojiControllerTest {
     @Test
     fun aPickedEmojiIsCommittedAndReportedUsed() {
         start("hi ")
-        controller.onEmojiPicked(TestEmoji.PIZZA_VALUE, TestEmoji.PIZZA_VALUE)
+        controller.emojiActions.onEmojiPicked(TestEmoji.PIZZA_VALUE, TestEmoji.PIZZA_VALUE)
         assertThat(editor.text.toString()).isEqualTo("hi ${TestEmoji.PIZZA_VALUE}")
         assertThat(editor.cursor).isEqualTo(editor.text.length)
         assertThat(emoji.used).containsExactly(TestEmoji.PIZZA_VALUE to TestEmoji.PIZZA_VALUE)
@@ -76,7 +76,7 @@ class EmojiControllerTest {
         start()
         type("helo")
         assertThat(editor.composing).isEqualTo("helo")
-        controller.onEmojiPicked(TestEmoji.PIZZA_VALUE)
+        controller.emojiActions.onEmojiPicked(TestEmoji.PIZZA_VALUE)
         assertThat(editor.composing).isEmpty()
         assertThat(editor.text.toString()).isEqualTo("helo${TestEmoji.PIZZA_VALUE}")
         assertThat(controller.strip).isEqualTo(StripModel.Empty)
@@ -89,7 +89,7 @@ class EmojiControllerTest {
     @Test
     fun anEmojiPickDoesNotLookLikeAnExternalMove() {
         start("ab")
-        controller.onEmojiPicked(TestEmoji.PIZZA_VALUE)
+        controller.emojiActions.onEmojiPicked(TestEmoji.PIZZA_VALUE)
         val reads = editor.readCalls
         // The echoed selection update was recognised as ours: nothing is re-read for it.
         controller.onSelectionChanged(editor.cursor, editor.cursor)
@@ -99,7 +99,7 @@ class EmojiControllerTest {
     @Test
     fun aKaomojiIsCommittedButNotRecorded() {
         start()
-        controller.onEmojiPicked("(^_^)", "(^_^)", record = false)
+        controller.emojiActions.onEmojiPicked("(^_^)", "(^_^)", record = false)
         assertThat(editor.text.toString()).isEqualTo("(^_^)")
         assertThat(emoji.used).isEmpty()
     }
@@ -107,9 +107,9 @@ class EmojiControllerTest {
     @Test
     fun noEmojiIsInsertedInAPasswordField() {
         start("secret", inputType = password)
-        controller.onEmojiPicked(TestEmoji.PIZZA_VALUE)
-        controller.onEmojiTap(TestEmoji.thumbs)
-        controller.onEmojiVariantPicked(TestEmoji.thumbs, TestEmoji.THUMBS_DARK)
+        controller.emojiActions.onEmojiPicked(TestEmoji.PIZZA_VALUE)
+        controller.emojiActions.onEmojiTap(TestEmoji.thumbs)
+        controller.emojiActions.onEmojiVariantPicked(TestEmoji.thumbs, TestEmoji.THUMBS_DARK)
         assertThat(editor.text.toString()).isEqualTo("secret")
         assertThat(emoji.used).isEmpty()
         assertThat(emoji.preferred).isEmpty()
@@ -122,7 +122,7 @@ class EmojiControllerTest {
         assertThat(controller.panel).isEqualTo(KeyboardPanel.Keys)
         controller.onKey(KeyAction.Emoji)
         assertThat(controller.panel).isEqualTo(KeyboardPanel.Keys)
-        controller.openEmojiSearch()
+        controller.emojiActions.openEmojiSearch()
         assertThat(controller.emojiSearch.active).isFalse()
     }
 
@@ -132,7 +132,7 @@ class EmojiControllerTest {
     fun aTapInsertsThePreferredVariantFirst() {
         start(settings = KeyboardSettings(emojiSkinTone = SkinTone.Medium))
         emoji.preferred[TestEmoji.THUMBS_VALUE] = TestEmoji.THUMBS_DARK
-        controller.onEmojiTap(TestEmoji.thumbs)
+        controller.emojiActions.onEmojiTap(TestEmoji.thumbs)
         assertThat(editor.text.toString()).isEqualTo(TestEmoji.THUMBS_DARK)
         assertThat(emoji.used).containsExactly(TestEmoji.THUMBS_DARK to TestEmoji.THUMBS_VALUE)
     }
@@ -140,25 +140,25 @@ class EmojiControllerTest {
     @Test
     fun withoutAChoiceATapUsesTheDefaultTone() {
         start(settings = KeyboardSettings(emojiSkinTone = SkinTone.Medium))
-        controller.onEmojiTap(TestEmoji.thumbs)
+        controller.emojiActions.onEmojiTap(TestEmoji.thumbs)
         assertThat(editor.text.toString()).isEqualTo(TestEmoji.THUMBS_MEDIUM)
     }
 
     @Test
     fun withNeitherATapUsesTheBase() {
         start()
-        controller.onEmojiTap(TestEmoji.thumbs)
-        controller.onEmojiTap(TestEmoji.pizza)
+        controller.emojiActions.onEmojiTap(TestEmoji.thumbs)
+        controller.emojiActions.onEmojiTap(TestEmoji.pizza)
         assertThat(editor.text.toString()).isEqualTo(TestEmoji.THUMBS_VALUE + TestEmoji.PIZZA_VALUE)
     }
 
     @Test
     fun pickingAVariantInsertsAndRemembersIt() {
         start(settings = KeyboardSettings(emojiSkinTone = SkinTone.Medium))
-        controller.onEmojiVariantPicked(TestEmoji.thumbs, TestEmoji.THUMBS_LIGHT)
+        controller.emojiActions.onEmojiVariantPicked(TestEmoji.thumbs, TestEmoji.THUMBS_LIGHT)
         assertThat(editor.text.toString()).isEqualTo(TestEmoji.THUMBS_LIGHT)
         assertThat(emoji.preferred).containsExactly(TestEmoji.THUMBS_VALUE, TestEmoji.THUMBS_LIGHT)
-        controller.onEmojiTap(TestEmoji.thumbs)
+        controller.emojiActions.onEmojiTap(TestEmoji.thumbs)
         assertThat(editor.text.toString())
             .isEqualTo(TestEmoji.THUMBS_LIGHT + TestEmoji.THUMBS_LIGHT)
     }
@@ -190,7 +190,7 @@ class EmojiControllerTest {
         start()
         controller.showPanel(KeyboardPanel.Emoji)
         controller.onKey(KeyAction.SwitchLayer("symbols"))
-        controller.openEmojiSearch()
+        controller.emojiActions.openEmojiSearch()
         assertThat(controller.state.layerId).isEqualTo("letters")
         controller.onKey(KeyAction.Text("p", "P"))
         assertThat(controller.emojiSearch.query).isEqualTo("p")
@@ -217,7 +217,7 @@ class EmojiControllerTest {
     fun closingTheSearchOrThePanelEndsIt() {
         start()
         openSearch()
-        controller.closeEmojiSearch()
+        controller.emojiActions.closeEmojiSearch()
         assertThat(controller.emojiSearch.active).isFalse()
         openSearch()
         controller.showPanel(KeyboardPanel.Keys)
@@ -231,7 +231,7 @@ class EmojiControllerTest {
         openSearch()
         type("thumbs")
         val result = controller.emojiSearch.results(emoji.catalog).single()
-        controller.onEmojiTap(result)
+        controller.emojiActions.onEmojiTap(result)
         assertThat(editor.text.toString()).isEqualTo("a ${TestEmoji.THUMBS_VALUE}")
         assertThat(emoji.used).containsExactly(TestEmoji.THUMBS_VALUE to TestEmoji.THUMBS_VALUE)
         assertThat(controller.emojiSearch.query).isEqualTo("thumbs")
@@ -270,9 +270,9 @@ class EmojiControllerTest {
             KeyboardSettings(),
             identity = EditorIdentity(1, "pkg", InputType.TYPE_CLASS_TEXT, 0, null),
         )
-        controller.onEmojiPicked(TestEmoji.PIZZA_VALUE, TestEmoji.PIZZA_VALUE)
+        controller.emojiActions.onEmojiPicked(TestEmoji.PIZZA_VALUE, TestEmoji.PIZZA_VALUE)
         val thumbs = TestEmoji.catalog.byValue(TestEmoji.THUMBS_VALUE)!!
-        controller.onEmojiVariantPicked(thumbs, TestEmoji.THUMBS_DARK)
+        controller.emojiActions.onEmojiVariantPicked(thumbs, TestEmoji.THUMBS_DARK)
         assertThat(editor.text.toString())
             .isEqualTo(TestEmoji.PIZZA_VALUE + TestEmoji.THUMBS_DARK) // still inserted
         assertThat(emoji.used).isEmpty()
@@ -293,7 +293,7 @@ class EmojiControllerTest {
         assertThat(controller.state.shift).isNotEqualTo(ShiftState.Off) // sentence start
         openSearch()
         type("pi") // edits the query, using up the one-shot shift
-        controller.closeEmojiSearch()
+        controller.emojiActions.closeEmojiSearch()
         assertThat(controller.state.shift).isNotEqualTo(ShiftState.Off)
     }
 }

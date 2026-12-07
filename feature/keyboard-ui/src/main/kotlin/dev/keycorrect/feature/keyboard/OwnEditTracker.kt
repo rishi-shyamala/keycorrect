@@ -18,6 +18,10 @@ internal data class EditorSelection(
     val collapsed: Boolean
         get() = selStart == selEnd
 
+    /** A range is selected (not just a cursor). */
+    val isRange: Boolean
+        get() = known && !collapsed
+
     val composingLength: Int
         get() =
             if (composingStart >= 0 && composingEnd > composingStart) composingEnd - composingStart

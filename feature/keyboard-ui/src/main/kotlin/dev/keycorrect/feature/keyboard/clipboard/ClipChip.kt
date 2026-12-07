@@ -65,7 +65,7 @@ internal fun ClipChip(controller: KeyboardController, onPress: () -> Unit) {
             icon = ShortcutIcons.Clipboard,
         ) {
             onPress()
-            controller.onClipPicked(clip.id)
+            controller.clipboards.onClipPicked(clip.id)
         }
         ChipButton(
             label = stringResource(R.string.clipboard_chip_dismiss),
@@ -74,7 +74,7 @@ internal fun ClipChip(controller: KeyboardController, onPress: () -> Unit) {
             primary = false,
         ) {
             onPress()
-            controller.dismissClipChip(clip.id)
+            controller.clipboards.dismissClipChip(clip.id)
         }
     }
 }

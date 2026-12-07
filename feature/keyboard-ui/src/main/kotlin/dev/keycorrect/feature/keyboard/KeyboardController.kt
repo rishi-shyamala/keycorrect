@@ -34,7 +34,6 @@ import dev.keycorrect.feature.keyboard.emoji.EmojiSearch
 import dev.keycorrect.feature.keyboard.prediction.KeyLayoutModels
 import dev.keycorrect.feature.keyboard.prediction.PredictionEnvironment
 import dev.keycorrect.feature.keyboard.prediction.PredictiveInput
-import dev.keycorrect.feature.keyboard.prediction.SelectionState
 import dev.keycorrect.feature.keyboard.prediction.StripModel
 import dev.keycorrect.feature.keyboard.prediction.StripSlot
 import dev.keycorrect.feature.keyboard.prediction.SwipeCase
@@ -130,6 +129,7 @@ class KeyboardController(
                 EmojiChoice.resolve(e, emoji.preferredVariant(e.value), settings.emojiSkinTone)
             },
             ::onSwipeCommitted,
+            { selection },
         )
 
     private val swipes =
@@ -165,7 +165,7 @@ class KeyboardController(
      * nothing.
      */
     val selectionStripVisible: Boolean by derivedStateOf {
-        !profile.sensitive && selection.known && !selection.collapsed && !editing.swipeActive
+        !profile.sensitive && selection.isRange && !editing.swipeActive
     }
 
     /**
@@ -345,7 +345,7 @@ class KeyboardController(
         this.profile = effective
         if (initialSelection.known || !sameField) selection = initialSelection
         enterAction = profile.enterAction
-        input.onStartInput(effective, settings, newField = !sameField, selectionState())
+        input.onStartInput(effective, settings, newField = !sameField)
         composingNow = input.isComposing
         if (initialSelection.known || !sameField) ownEdits.reset(initialSelection)
         fieldEmpty.refresh(newField = !sameField)
@@ -492,7 +492,7 @@ class KeyboardController(
         fieldMode = next
         val effective = effectiveProfile()
         profile = effective
-        input.onStartInput(effective, settings, newField = false, selectionState())
+        input.onStartInput(effective, settings, newField = false)
         composingNow = input.isComposing
         rebuildLayers(effective, composeOptions(effective, settings))
     }
@@ -530,16 +530,6 @@ class KeyboardController(
         updateAutoCapitalize()
     }
 
-    /** What is known of the editor's selection, for the prediction layer's delete decisions. */
-    private fun selectionState(): SelectionState {
-        val s = selection.normalised()
-        return when {
-            !s.known -> SelectionState.Unknown
-            s.collapsed -> SelectionState.Collapsed
-            else -> SelectionState.Range
-        }
-    }
-
     /**
      * The platform reported a selection change (`onUpdateSelection`): [selStart]/[selEnd] are the
      * new selection, [composingStart]/[composingEnd] the composing region (-1 when none). Updates
@@ -559,7 +549,6 @@ class KeyboardController(
         val selectionStripWas = selectionStripVisible
         selection = update.normalised()
         if (selectionStripVisible != selectionStripWas) toolsRevealed = false
-        input.noteSelection(update.collapsed.takeIf { update.known })
         val verdict = ownEdits.onUpdate(update)
         if (ownEdits.lastUpdateConfirmed) input.confirmEdits()
         // Our own edits don't change what a cursor at 0 has after it; anything else might.
@@ -837,7 +826,8 @@ class KeyboardController(
         }
     }
 
-    private val clipboards =
+    /** Clipboard panel and chip actions; the UI calls these directly. */
+    internal val clipboards =
         ClipboardController(
             clipboard,
             clipboardPanel,
@@ -853,22 +843,8 @@ class KeyboardController(
             ::updateAutoCapitalize,
         )
 
-    /** The chip's ✕: hides it for [id] (the clip stays in the history). */
-    fun dismissClipChip(id: Long) = clipboards.dismissClipChip(id)
-
-    /** Clip [id] was tapped in the panel or on the chip: pastes it into the field. */
-    fun onClipPicked(id: Long) = clipboards.onClipPicked(id)
-
-    fun pinClip(id: Long, pinned: Boolean) = clipboards.pinClip(id, pinned)
-
-    fun deleteClip(id: Long) = clipboards.deleteClip(id)
-
-    fun cleanClipUrl(id: Long) = clipboards.cleanClipUrl(id)
-
-    /** "Clear" confirmed: deletes every unpinned clip. */
-    fun clearClips() = clipboards.clearClips()
-
-    private val emojiPanelActions =
+    /** Emoji panel actions; the UI calls these directly. */
+    internal val emojiActions =
         EmojiPanelController(
             emoji,
             emojiSearch,
@@ -881,26 +857,6 @@ class KeyboardController(
             ::switchLayer,
             ::updateAutoCapitalize,
         )
-
-    /** An emoji or kaomoji was picked in the emoji panel (see [EmojiPanelController]). */
-    fun onEmojiPicked(value: String, base: String = value, record: Boolean = true) =
-        emojiPanelActions.onEmojiPicked(value, base, record)
-
-    /** A grid emoji was tapped: inserts its preferred variant, else the default tone, else base. */
-    fun onEmojiTap(item: Emoji) = emojiPanelActions.onEmojiTap(item)
-
-    /** The form of [item] a tap inserts. */
-    internal fun emojiValue(item: Emoji): String = emojiPanelActions.emojiValue(item)
-
-    /** [variant] was chosen from [item]'s long-press popup: inserts it and remembers the choice. */
-    fun onEmojiVariantPicked(item: Emoji, variant: String) =
-        emojiPanelActions.onEmojiVariantPicked(item, variant)
-
-    /** Switches the emoji panel to search: the letters layer, typing edits the query. */
-    fun openEmojiSearch() = emojiPanelActions.openEmojiSearch()
-
-    /** Leaves the emoji search, back to the emoji grid. */
-    fun closeEmojiSearch() = emojiPanelActions.closeEmojiSearch()
 
     /** A key pressed while the emoji search is active: it edits the query and nothing else. */
     private fun onSearchKey(action: KeyAction) {
