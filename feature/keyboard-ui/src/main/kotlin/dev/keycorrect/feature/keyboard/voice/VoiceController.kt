@@ -148,19 +148,32 @@ internal constructor(
         get() = state is VoiceState.Listening
 
     private var generation = 0
-    private var engine: SttEngine? = null
-    private var session: SttSession? = null
-    private var capture: CaptureHandle? = null
-    private var assembler: DictationAssembler? = null
-    private var cancelTimeout: (() -> Unit)? = null
     private var cancelFailure: (() -> Unit)? = null
-    private var cancelTick: (() -> Unit)? = null
-    private var startedAt = 0L
-    private var lastSpeechAt = 0L
-    private var progressSeen = false
 
-    /** The engine is being opened (see [start]); Stop and the cross cancel it. */
-    private var opening = false
+    /** Everything one dictation owns; [teardown] ends it and starts over with a fresh one. */
+    private class Run {
+        var engine: SttEngine? = null
+        var session: SttSession? = null
+        var capture: CaptureHandle? = null
+        var assembler: DictationAssembler? = null
+        var cancelTimeout: (() -> Unit)? = null
+        var cancelTick: (() -> Unit)? = null
+        var startedAt = 0L
+        var lastSpeechAt = 0L
+        var progressSeen = false
+
+        /** The engine is being opened (see [start]); Stop and the cross cancel it. */
+        var opening = false
+
+        fun release() {
+            cancelTimeout?.invoke()
+            cancelTick?.invoke()
+            capture?.stop()
+            engine?.release()
+        }
+    }
+
+    private var run = Run()
 
     /**
      * What the last dictation committed and kept, so a "delete that" said at the start of the next
@@ -189,7 +202,7 @@ internal constructor(
         val gen = ++generation
         // The bar says "Starting..." while the engine opens (the voice pack's libraries are
         // loaded off the main thread); Stop or the cross during that cancels the opening.
-        opening = true
+        run.opening = true
         starting = true
         state = VoiceState.Listening()
         env.openEngineAsync(
@@ -202,7 +215,7 @@ internal constructor(
                     // Cancelled while opening: nobody will use this engine.
                     (result as? EngineOpening.Ready)?.engine?.release()
                 } else {
-                    opening = false
+                    run.opening = false
                     onEngineOpened(gen, s, result)
                 }
             }
@@ -221,9 +234,9 @@ internal constructor(
                     return
                 }
             }
-        engine = opened
+        run.engine = opened
         settle()
-        assembler =
+        run.assembler =
             DictationAssembler(
                 textBefore = editor.textBeforeCursor(CONTEXT_CHARS)?.toString(),
                 autoCapitalize = capitalize(),
@@ -239,7 +252,7 @@ internal constructor(
             fail(SttError.Engine)
             return
         }
-        session = newSession
+        run.session = newSession
         if (!opened.info.capturesOwnAudio && !startCapture(gen, opened, newSession)) {
             newSession.cancel()
             teardown()
@@ -247,9 +260,9 @@ internal constructor(
             return
         }
         state = VoiceState.Listening()
-        startedAt = clock()
-        lastSpeechAt = startedAt
-        progressSeen = false
+        run.startedAt = clock()
+        run.lastSpeechAt = run.startedAt
+        run.progressSeen = false
         starting = !opened.info.capturesOwnAudio
         tick(gen)
     }
@@ -261,17 +274,17 @@ internal constructor(
      * itself.
      */
     private fun tick(gen: Int) {
-        cancelTick =
+        run.cancelTick =
             ticker.postDelayed(TICK_MS) {
                 if (gen != generation) return@postDelayed
                 val now = clock()
-                elapsedSeconds = ((now - startedAt) / MILLIS_PER_SECOND).toInt()
+                elapsedSeconds = ((now - run.startedAt) / MILLIS_PER_SECOND).toInt()
                 val limit = settings().voiceAutoStopSeconds
                 val finishing = (state as? VoiceState.Listening)?.finishing != false
-                if (limit > 0 && progressSeen && !finishing) {
-                    val left = limit - (now - lastSpeechAt) / MILLIS_PER_SECOND
+                if (limit > 0 && run.progressSeen && !finishing) {
+                    val left = limit - (now - run.lastSpeechAt) / MILLIS_PER_SECOND
                     silenceCountdown = if (left in 1..COUNTDOWN_SECONDS) left.toInt() else 0
-                    if (now - lastSpeechAt >= limit * MILLIS_PER_SECOND) {
+                    if (now - run.lastSpeechAt >= limit * MILLIS_PER_SECOND) {
                         silenceCountdown = 0
                         finish()
                         return@postDelayed
@@ -292,27 +305,27 @@ internal constructor(
         )
 
     private fun startCapture(gen: Int, opened: SttEngine, target: SttSession): Boolean {
-        capture =
+        run.capture =
             env.startCapture(
                 opened.info.sampleRate,
                 { pcm, n -> target.acceptAudio(pcm, n) },
                 { v -> post { if (gen == generation) level = v.coerceIn(0f, 1f) } },
                 { post { if (gen == generation) onResult(SttResult.Error(SttError.Audio)) } },
             )
-        return capture != null
+        return run.capture != null
     }
 
     /** Stop: the recognizer delivers what it has, and dictation ends with it. */
     fun finish() {
         val current = state as? VoiceState.Listening ?: return
-        if (opening) {
+        if (run.opening) {
             cancel()
         } else if (!current.finishing) {
             state = current.copy(finishing = true)
-            capture?.stop()
-            capture = null
+            run.capture?.stop()
+            run.capture = null
             awaitFinal(FINISH_TIMEOUT_MS, FINISH_TIMEOUT_MS)
-            session?.finish()
+            run.session?.finish()
         }
     }
 
@@ -322,10 +335,10 @@ internal constructor(
      * a message says the end may be missing.
      */
     private fun awaitFinal(delayMs: Long, waited: Long) {
-        cancelTimeout =
+        run.cancelTimeout =
             scheduler.postDelayed(delayMs) {
                 if (!dictating) return@postDelayed
-                if (session?.busy == true && waited < FINISH_MAX_MS) {
+                if (run.session?.busy == true && waited < FINISH_MAX_MS) {
                     awaitFinal(FINISH_POLL_MS, waited + FINISH_POLL_MS)
                 } else {
                     stopNow()
@@ -337,8 +350,8 @@ internal constructor(
     /** The cross: the composing text is cleared, what was committed stays. */
     fun cancel() {
         if (!dictating) return
-        session?.cancel()
-        assembler?.cancel()?.let(::apply)
+        run.session?.cancel()
+        run.assembler?.cancel()?.let(::apply)
         teardown()
     }
 
@@ -349,7 +362,7 @@ internal constructor(
     fun stopNow() {
         clearFailure()
         if (!dictating) return
-        session?.cancel()
+        run.session?.cancel()
         editor.finishComposingText()
         teardown(remember = false)
     }
@@ -376,7 +389,7 @@ internal constructor(
 
     private fun onResult(result: SttResult) {
         if (!dictating) return
-        val current = assembler ?: return
+        val current = run.assembler ?: return
         when (result) {
             is SttResult.Partial -> {
                 // Not a sign of speech for the auto-stop: only the engine's progress says so.
@@ -388,21 +401,21 @@ internal constructor(
                     )
             }
             is SttResult.Progress -> {
-                if (!progressSeen) {
+                if (!run.progressSeen) {
                     // The engine is ready: the silence clock starts now, not when the models
                     // began to load.
-                    progressSeen = true
+                    run.progressSeen = true
                     starting = false
-                    lastSpeechAt = clock()
+                    run.lastSpeechAt = clock()
                 }
                 speaking = result.speaking
                 phraseFraction = fractionOf(result.phraseMillis, result.phraseLimitMillis)
-                if (result.speaking) lastSpeechAt = clock()
+                if (result.speaking) run.lastSpeechAt = clock()
             }
             is SttResult.Final -> {
                 apply(current.onFinal(result.text))
                 val finishing = (state as VoiceState.Listening).finishing
-                if (finishing || engine?.info?.capturesOwnAudio == true) {
+                if (finishing || run.engine?.info?.capturesOwnAudio == true) {
                     teardown()
                 } else {
                     state = VoiceState.Listening(finishing = false)
@@ -418,7 +431,7 @@ internal constructor(
 
     /** Releases the engine and the microphone and returns to idle. */
     private fun teardown(remember: Boolean = true) {
-        assembler?.let { a ->
+        run.assembler?.let { a ->
             lastSessionText =
                 when {
                     !remember -> ""
@@ -427,22 +440,13 @@ internal constructor(
                 }
         }
         generation++
-        cancelTimeout?.invoke()
-        cancelTimeout = null
-        cancelTick?.invoke()
-        cancelTick = null
+        run.release()
+        run = Run()
         elapsedSeconds = 0
         phraseFraction = 0f
         starting = false
-        opening = false
         speaking = false
         silenceCountdown = 0
-        capture?.stop()
-        capture = null
-        session = null
-        assembler = null
-        engine?.release()
-        engine = null
         level = 0f
         state = VoiceState.Idle
         settle()
@@ -475,7 +479,7 @@ internal constructor(
 
     /** "Delete that": removes the last utterance, if it is still right before the cursor. */
     private fun deleteLast() {
-        val text = assembler?.lastDeletedText.orEmpty()
+        val text = run.assembler?.lastDeletedText.orEmpty()
         if (text.isEmpty()) return
         if (editor.textBeforeCursor(text.length)?.toString() == text) {
             editor.deleteSurroundingText(text.length, 0)
