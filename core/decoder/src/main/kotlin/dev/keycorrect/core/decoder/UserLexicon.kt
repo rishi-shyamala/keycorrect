@@ -24,6 +24,10 @@ internal class UserLexicon(
     private var shortcutSnapshot: Map<String, String>? = null
     private val shortcutByTrigger = HashMap<String, String>()
 
+    /** Bumps whenever the indexed user words change; lets a caller reuse work derived from them. */
+    var version = 0
+        private set
+
     /** Number of indexed user words. */
     val size: Int
         get() = keys.size
@@ -51,6 +55,7 @@ internal class UserLexicon(
     private fun rebuildWords(words: Collection<String>) {
         wordSnapshot = words
         wordSnapshotSize = words.size
+        version++
         val seen = LinkedHashMap<String, String>()
         for (w in words) {
             if (seen.size >= config.maxWords) break
