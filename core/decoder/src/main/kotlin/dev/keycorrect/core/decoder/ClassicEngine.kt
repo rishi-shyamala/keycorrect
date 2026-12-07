@@ -496,32 +496,34 @@ class ClassicEngine(
         collectUserCandidates(text, key, right, ranked)
         if (stale()) return RankedPrediction.Empty
         ranked.sortWith(RANK_ORDER)
-        if (active) {
-            for (i in ranked.indices) ranked[i].rank = i
-            literal = literal.withScore(literal.score + rankerScore(literal, literalIsUser))
-            for (i in ranked.indices) {
-                val c = ranked[i]
-                ranked[i] =
-                    c.withScore(
-                        c.score + rankerScore(c, c.source == CandidateSource.UserDictionary)
-                    )
-            }
-            ranked.sortWith(RANK_ORDER)
-        }
-        if (request.lmBonus.isNotEmpty()) {
-            literal =
+        if (active) for (i in ranked.indices) ranked[i].rank = i
+        val bonus = request.lmBonus
+        if (active || bonus.isNotEmpty()) {
+            // The learned ranker score and the reranker bonus join the breakdown: one sum, one
+            // sort.
+            val literalBonus =
                 if (
-                    (literalNode >= 0 || literalIsUser) && !config.autocorrect.lmReplacesRealWords
+                    bonus.isNotEmpty() &&
+                        (literalNode >= 0 || literalIsUser) &&
+                        !config.autocorrect.lmReplacesRealWords
                 ) {
                     // A real word keeps at least the best candidate's bonus: the model may reorder
                     // the suggestions but never talk the autocorrect out of a correct spelling.
-                    val best = maxFinite(request.lmBonus.values)
-                    val own = request.lmBonus[text]?.takeIf { it.isFinite() } ?: 0f
-                    literal.withScore(literal.score + maxOf(own, best))
-                } else {
-                    literal.withBonus(request.lmBonus)
-                }
-            applyBonus(ranked, request.lmBonus)
+                    maxOf(bonus.bonusFor(text), maxFinite(bonus.values))
+                } else bonus.bonusFor(text)
+            literal =
+                literal.adjusted(
+                    scoring,
+                    if (active) rankerScore(literal, literalIsUser) else 0f,
+                    literalBonus,
+                )
+            for (i in ranked.indices) {
+                val c = ranked[i]
+                val learned =
+                    if (active) rankerScore(c, c.source == CandidateSource.UserDictionary) else 0f
+                ranked[i] = c.adjusted(scoring, learned, bonus.bonusFor(c.text))
+            }
+            ranked.sortWith(RANK_ORDER)
         }
         if (literalNode < 0 && !literalIsUser) addContraction(key, text, literal, ranked)
         // No search at all where candidates and the strip are suppressed (email, URL fields).
@@ -716,20 +718,9 @@ class ClassicEngine(
         None,
     }
 
-    /** [c] with the [bonus] for its text (if any) added to its score; [c] itself when none. */
-    private fun RankedCandidate.withBonus(bonus: Map<String, Float>): RankedCandidate {
-        val b = bonus[text] ?: return this
-        return if (b.isFinite()) withScore(score + b) else this
-    }
-
-    /**
-     * Adds the [PredictRequest.lmBonus] of each candidate's text to its score and re-sorts [list].
-     * Only called for a non-empty bonus map, so the plain decode never gets here.
-     */
-    private fun applyBonus(list: MutableList<RankedCandidate>, bonus: Map<String, Float>) {
-        for (i in list.indices) list[i] = list[i].withBonus(bonus)
-        list.sortWith(RANK_ORDER)
-    }
+    /** The finite [PredictRequest.lmBonus] of [text], else 0. */
+    private fun Map<String, Float>.bonusFor(text: String): Float =
+        this[text]?.takeIf { it.isFinite() } ?: 0f
 
     private fun literalBreakdown(spatial: Float, lmValue: Float, rightLm: Float) =
         ScoreBreakdown(spatial, lmValue, rightLm, 0f, 0, 0, CandidateSource.Literal)
@@ -837,10 +828,10 @@ class ClassicEngine(
 
     /**
      * Puts the contraction for an apostrophe-less, unknown [key] ("dont" -> "don't", "im" -> "I'm")
-     * first in [ranked], scored clear of the literal and the previous best so that the autocorrect
-     * policy's margins hold whatever the spatial sigma. The policy still decides whether it is
-     * applied (field, `autocorrectAllowed`, casing and edit rules). Real words that happen to equal
-     * the stripped form ("cant", "wont") never get here: their literal is a dictionary word.
+     * first in [ranked], [RankedCandidate.forced] so that the autocorrect policy skips its score
+     * margins (whatever the spatial sigma). The policy still decides whether it is applied (field,
+     * `autocorrectAllowed`, casing and edit rules). Real words that happen to equal the stripped
+     * form ("cant", "wont") never get here: their literal is a dictionary word.
      */
     private fun addContraction(
         key: String,
@@ -861,20 +852,15 @@ class ClassicEngine(
                     source = CandidateSource.Dictionary,
                 )
         if (existing >= 0) ranked.removeAt(existing)
-        val policy = config.autocorrect
-        val score =
-            maxOf(literal.score, ranked.firstOrNull()?.score ?: literal.score) +
-                autocorrectPolicy.threshold +
-                policy.runnerUpMargin +
-                1f
         ranked.add(
             0,
             RankedCandidate(
                 Casing.apply(entry.surface, text),
-                score,
+                liftedScore(literal, ranked.firstOrNull()),
                 breakdown,
                 entry.id,
                 entry.surface,
+                forced = true,
             ),
         )
     }
@@ -894,14 +880,18 @@ class ClassicEngine(
         val id = dictionary.wordId(fixed)
         if (id < 0 || fixed == text) return null
         if (pers.isBlocked(fixed) || pers.isSuppressed(text, fixed)) return null
-        val score = maxOf(literal.score, best?.score ?: literal.score) + 1f
         return RankedCandidate(
             fixed,
-            score,
+            liftedScore(literal, best),
             literal.breakdown.copy(source = CandidateSource.Dictionary),
             id,
+            forced = true,
         )
     }
+
+    /** A forced fix is listed above the literal and the best candidate [best]. */
+    private fun liftedScore(literal: RankedCandidate, best: RankedCandidate?): Float =
+        maxOf(literal.score, best?.score ?: literal.score) + 1f
 
     // ------------------------------------------------------------------ next word
 
@@ -940,7 +930,11 @@ class ClassicEngine(
                     .also { it.rank = out.size }
             )
         }
-        if (request.lmBonus.isNotEmpty()) applyBonus(out, request.lmBonus)
+        if (request.lmBonus.isNotEmpty()) {
+            for (i in out.indices) out[i] =
+                out[i].withScore(out[i].score + request.lmBonus.bonusFor(out[i].text))
+            out.sortWith(RANK_ORDER)
+        }
         var phrase: Candidate? = null
         if (request.maxPhraseWords >= 2 && !atDocumentStart && out.isNotEmpty()) {
             val first = out[0]

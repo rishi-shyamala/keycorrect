@@ -28,10 +28,14 @@ data class ScoreBreakdown(
     val source: CandidateSource,
     val userLm: Float = 0f,
     val correctionBias: Float = 0f,
+    /** The learned ranker's score for the candidate (0 without personalization). */
+    val ranker: Float = 0f,
+    /** The reranker's [PredictRequest.lmBonus] for the candidate's text (0 without one). */
+    val lmBonus: Float = 0f,
 ) {
     /**
      * The engine's combined score: spatial + edits + completion + lambda * lm + w * rightLm +
-     * correction bias (before any learned ranker score).
+     * correction bias + learned ranker score + reranker bonus: the score candidates sort by.
      */
     fun total(config: ScoringConfig): Float =
         spatial +
@@ -39,7 +43,9 @@ data class ScoreBreakdown(
             completionChars * config.completionCharPenalty +
             config.lambda * lm +
             config.rightContextWeight * rightLm +
-            correctionBias
+            correctionBias +
+            ranker +
+            lmBonus
 }
 
 /**
@@ -55,6 +61,12 @@ class RankedCandidate(
     val dictionaryForm: String? = null,
     /** A missing-space split: [text] is two words (see [SplitConfig]). */
     val isSplit: Boolean = false,
+    /**
+     * A fix that is applied whenever the policy's gates (field, shape, edit budget, suppression)
+     * allow it, whatever the score margins: the apostrophe-less contraction ("dont" -> "don't").
+     * Its score only places it in the ranking.
+     */
+    val forced: Boolean = false,
 ) {
     /**
      * Position in the pool before the learned ranker score was added (0 = best, -1 for the literal,
@@ -68,11 +80,18 @@ class RankedCandidate(
     val source: CandidateSource
         get() = breakdown.source
 
-    /** Same candidate with another [score] (the learned ranker score added), keeping [rank]. */
+    /** Same candidate with another [score], keeping [rank]. */
     fun withScore(score: Float): RankedCandidate =
-        RankedCandidate(text, score, breakdown, wordId, dictionaryForm, isSplit).also {
+        RankedCandidate(text, score, breakdown, wordId, dictionaryForm, isSplit, forced).also {
             it.rank = rank
         }
+
+    /** Same candidate with the [ranker] and [lmBonus] terms set; the score is the new total. */
+    fun adjusted(scoring: ScoringConfig, ranker: Float, lmBonus: Float): RankedCandidate {
+        val b = breakdown.copy(ranker = ranker, lmBonus = lmBonus)
+        return RankedCandidate(text, b.total(scoring), b, wordId, dictionaryForm, isSplit, forced)
+            .also { it.rank = rank }
+    }
 
     fun toCandidate(): Candidate = Candidate(text, score, source, isSplit = isSplit)
 
