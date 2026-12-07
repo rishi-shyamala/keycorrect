@@ -140,8 +140,7 @@ class AutocorrectPolicy(
         // A declined pair vetoes the word: abstain rather than promote the next-best candidate.
         if (input.isSuppressed(top.text)) return AutocorrectDecision.None
         // A forced fix (contraction) skips the base threshold and the runner-up gap, but still
-        // yields
-        // to a learned threshold raise and to the name-field margin, with a slack of
+        // yields to a learned threshold raise and to the name-field margin, with a slack of
         // runnerUpMargin.
         if (top.forced) {
             val extra = if (isNameField(input.field)) config.nameFieldExtraMargin else 0f
