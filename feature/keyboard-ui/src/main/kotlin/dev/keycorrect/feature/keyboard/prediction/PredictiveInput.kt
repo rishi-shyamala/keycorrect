@@ -392,8 +392,7 @@ internal class PredictiveInput(
                 shown.clear()
                 editor.commitText("")
                 invalidateWord()
-                publish(StripModel.Empty)
-                requestNextWord()
+                publishIdle()
             } else {
                 editor.setComposingText(composing)
                 requestWord()
@@ -660,11 +659,9 @@ internal class PredictiveInput(
         val rank = slotRank(slot)
         invalidateWord()
         var pre: Pre? = null
-        editor.batchEdit {
-            editor.deleteSurroundingText(word.beforeLength, word.afterLength)
-            // The context of the word is the text before it: the cache now says so.
+        // The context of the word is the text before it: the cache now says so.
+        replaceBefore(word.beforeLength, replacement, after = word.afterLength) {
             pre = capturePre()
-            editor.commitText(replacement)
         }
         val touchList = List<TouchPoint?>(word.text.length) { null }
         // A dictionary word swapped for another is a contextual choice ("live in the sea"), not a
@@ -682,8 +679,7 @@ internal class PredictiveInput(
             false,
             slot.isSplit,
         )
-        publish(StripModel.Empty)
-        requestNextWord()
+        publishIdle()
         return true
     }
 
@@ -775,8 +771,7 @@ internal class PredictiveInput(
             editor.commitText(text)
             invalidateWord()
         }
-        publish(StripModel.Empty)
-        requestNextWord()
+        publishIdle()
     }
 
     /**
@@ -793,8 +788,7 @@ internal class PredictiveInput(
         val pre = capturePre()
         val decision = decide(typed).takeUnless { asTyped }
         val unlearned = asTyped && decision == null && !keptAsTyped && looksPartial(typed)
-        composing.setLength(0)
-        touches.clear()
+        clearComposing()
         invalidateWord()
 
         var committed = typed
@@ -963,13 +957,10 @@ internal class PredictiveInput(
      * backspace the punctuation and edit the word; that is a plain recompose and not tracked.
      */
     private fun undoCorrection(u: Undo): Boolean {
-        val expected = u.applied + u.separator
-        if (editor.textBeforeCursor(expected.length)?.toString() != expected) return false
         val keepsSeparator = isDeliberateSeparator(u.separator)
-        editor.batchEdit {
-            editor.deleteSurroundingText(expected.length, 0)
-            if (keepsSeparator) editor.commitText(u.typed + u.separator)
-            else editor.setComposingText(u.typed)
+        val restored = if (keepsSeparator) u.typed + u.separator else u.typed
+        if (!replaceVerified(u.applied + u.separator, restored, compose = !keepsSeparator)) {
+            return false
         }
         edit = null
         u.correction?.pendingWord = null // the corrected word is not recorded; see below
@@ -982,8 +973,7 @@ internal class PredictiveInput(
             // Still no auto-correction if the user backspaces the punctuation and finishes again.
             retypeGuard = u.typed.lowercase()
             invalidateWord()
-            publish(StripModel.Empty)
-            requestNextWord()
+            publishIdle()
             return true
         }
         composing.append(u.typed)
@@ -1014,13 +1004,9 @@ internal class PredictiveInput(
         val start = cache.trailingWordStart()
         if (start < 0 || (start == 0 && cache.beforeTruncated)) return false
         val word = cache.before.substring(start)
-        if (editor.textBeforeCursor(word.length)?.toString() != word) {
+        if (!replaceVerified(word, word, compose = true)) {
             cache.invalidate()
             return false
-        }
-        editor.batchEdit {
-            editor.deleteSurroundingText(word.length, 0)
-            editor.setComposingText(word)
         }
         composing.append(word)
         repeat(word.length) { touches.add(null) }
@@ -1042,8 +1028,7 @@ internal class PredictiveInput(
         val pre = capturePre()
         val rank = slotRank(slot)
         val leadingSpace = nextWord && needsLeadingSpace()
-        composing.setLength(0)
-        touches.clear()
+        clearComposing()
         invalidateWord()
 
         val cursorInside = expansion.cursor in 0 until expansion.text.length
@@ -1076,8 +1061,7 @@ internal class PredictiveInput(
                 )
         }
         retypeGuard = null // settling a held revert may have set it again; the word is dealt with
-        publish(StripModel.Empty)
-        requestNextWord()
+        publishIdle()
     }
 
     /**
@@ -1088,8 +1072,7 @@ internal class PredictiveInput(
      */
     private fun pickEmoji(slot: StripSlot) {
         if (composing.isEmpty()) return
-        composing.setLength(0)
-        touches.clear()
+        clearComposing()
         invalidateWord()
         val trailingSpace = settings.autoSpaceAfterPick
         editor.batchEdit {
@@ -1105,8 +1088,7 @@ internal class PredictiveInput(
         if (profile?.learningEnabled == true) {
             onEmojiUsed(slot.insert, catalog()?.byValue(slot.insert)?.value ?: slot.insert)
         }
-        publish(StripModel.Empty)
-        requestNextWord()
+        publishIdle()
     }
 
     private fun keepLiteral() {
@@ -1114,8 +1096,7 @@ internal class PredictiveInput(
         if (typed.isEmpty()) return
         val touchList = ArrayList(touches)
         val pre = capturePre()
-        composing.setLength(0)
-        touches.clear()
+        clearComposing()
         invalidateWord()
         val space = settings.autoSpaceAfterPick
         editor.batchEdit {
@@ -1460,8 +1441,7 @@ internal class PredictiveInput(
         pendingSentence = null // replaced below
         val replacement = word.words[index]
         var pre: Pre? = null
-        editor.batchEdit {
-            editor.deleteSurroundingText(old.length, 0)
+        replaceBefore(old.length, replacement) {
             // The word's context is the text before it: the cache now says so.
             edit =
                 if (learn.open) {
@@ -1473,7 +1453,6 @@ internal class PredictiveInput(
                     null
                 }
             pre = capturePre()
-            editor.commitText(replacement)
         }
         invalidateWord()
         completeWord("", replacement, Learned.Gesture, null, pre, emptyList(), null, null, false)
@@ -1599,8 +1578,7 @@ internal class PredictiveInput(
         val touchList = ArrayList(touches)
         val pre = capturePre()
         editor.finishComposingText()
-        composing.setLength(0)
-        touches.clear()
+        clearComposing()
         completeWord(typed, typed, Learned.Typed, null, pre, touchList, null, null, false)
         if (pendingRevertTracked == null) retypeGuard = null
         invalidateWord()
@@ -1613,8 +1591,7 @@ internal class PredictiveInput(
         recorrect = null
         dropPendingSwipe()
         retypeGuard = null
-        composing.setLength(0)
-        touches.clear()
+        clearComposing()
         editor.reset()
         latest = null
         closeUndo()
@@ -1630,6 +1607,46 @@ internal class PredictiveInput(
     private fun invalidateWord() {
         loop.advance()
         latest = null
+    }
+
+    /** Nothing to show for the word just ended: clears the strip and asks for next-word choices. */
+    private fun publishIdle() {
+        publish(StripModel.Empty)
+        requestNextWord()
+    }
+
+    private fun clearComposing() {
+        composing.setLength(0)
+        touches.clear()
+    }
+
+    /**
+     * The one word-replacement edit: deletes [oldLength] chars before the cursor (and [after] after
+     * it), runs [between] (what the caller reads of the text now, such as the word's context) and
+     * puts [new] in their place, committed or as composing text, in a single batch. The caller has
+     * verified that the text is what it expects.
+     */
+    private fun replaceBefore(
+        oldLength: Int,
+        new: String,
+        compose: Boolean = false,
+        after: Int = 0,
+        between: () -> Unit = {},
+    ) {
+        editor.batchEdit {
+            editor.deleteSurroundingText(oldLength, after)
+            between()
+            if (compose) editor.setComposingText(new) else editor.commitText(new)
+        }
+    }
+
+    /**
+     * [replaceBefore] where the editor's own text before the cursor is [old]; false if it isn't.
+     */
+    private fun replaceVerified(old: String, new: String, compose: Boolean): Boolean {
+        if (editor.textBeforeCursor(old.length)?.toString() != old) return false
+        replaceBefore(old.length, new, compose)
+        return true
     }
 
     private fun publish(base: StripModel) {
