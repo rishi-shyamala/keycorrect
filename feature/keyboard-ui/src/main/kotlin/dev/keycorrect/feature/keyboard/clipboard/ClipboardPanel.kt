@@ -59,7 +59,7 @@ import dev.keycorrect.feature.keyboard.emoji.BarButton
 /**
  * The clipboard panel (docs/archive/PHASE4.md, PR C), in the place of the keys and as tall as they
  * are: a grid of the history (pinned first, as the host orders it) and a bar with ABC and
- * backspace. A tap pastes ([KeyboardController.onClipPicked]); a long press or the ⋮ button swaps
+ * backspace. A tap pastes ([ClipboardController.onClipPicked]); a long press or the ⋮ button swaps
  * the card's content for Pin/Delete/Clean-link actions. The title row with "Clear" is
  * [ClipboardTitleStrip], in the strip's place. Clip text is shown but never logged. [onPress] is
  * the key feedback.
@@ -142,7 +142,7 @@ internal fun ClipboardTitleStrip(controller: KeyboardController, onPress: () -> 
                 stringResource(R.string.clipboard_clear_yes_description),
             ) {
                 onPress()
-                controller.clearClips()
+                controller.clipboards.clearClips()
             }
             TitleButton(
                 stringResource(R.string.clipboard_clear_cancel),
@@ -284,14 +284,14 @@ private fun Modifier.clipCardInteraction(
             onLongClick = openMenu,
             onClick = {
                 onPress()
-                controller.onClipPicked(clip.id)
+                controller.clipboards.onClipPicked(clip.id)
             },
         )
         .clearAndSetSemantics {
             contentDescription = labels.paste
             role = Role.Button
             onClick {
-                controller.onClipPicked(clip.id)
+                controller.clipboards.onClipPicked(clip.id)
                 true
             }
             onLongClick(labels.menu) {
@@ -301,20 +301,20 @@ private fun Modifier.clipCardInteraction(
             customActions = buildList {
                 add(
                     CustomAccessibilityAction(labels.pin) {
-                        controller.pinClip(clip.id, !clip.pinned)
+                        controller.clipboards.pinClip(clip.id, !clip.pinned)
                         true
                     }
                 )
                 add(
                     CustomAccessibilityAction(labels.delete) {
-                        controller.deleteClip(clip.id)
+                        controller.clipboards.deleteClip(clip.id)
                         true
                     }
                 )
                 if (clip.cleanableUrl) {
                     add(
                         CustomAccessibilityAction(labels.clean) {
-                            controller.cleanClipUrl(clip.id)
+                            controller.clipboards.cleanClipUrl(clip.id)
                             true
                         }
                     )
@@ -387,19 +387,19 @@ private fun ClipActions(
         Row(Modifier.fillMaxWidth()) {
             ActionButton(labels.pin, Modifier.weight(1f)) {
                 onPress()
-                controller.pinClip(clip.id, !clip.pinned)
+                controller.clipboards.pinClip(clip.id, !clip.pinned)
                 state.closeMenu()
             }
             ActionButton(labels.delete, Modifier.weight(1f)) {
                 onPress()
-                controller.deleteClip(clip.id)
+                controller.clipboards.deleteClip(clip.id)
             }
         }
         Row(Modifier.fillMaxWidth()) {
             if (clip.cleanableUrl) {
                 ActionButton(labels.clean, Modifier.weight(1f)) {
                     onPress()
-                    controller.cleanClipUrl(clip.id)
+                    controller.clipboards.cleanClipUrl(clip.id)
                 }
             }
             ActionButton(stringResource(R.string.clipboard_menu_close), Modifier.weight(1f)) {

@@ -826,7 +826,8 @@ class KeyboardController(
         }
     }
 
-    private val clipboards =
+    /** Clipboard panel and chip actions; the UI calls these directly. */
+    internal val clipboards =
         ClipboardController(
             clipboard,
             clipboardPanel,
@@ -842,22 +843,8 @@ class KeyboardController(
             ::updateAutoCapitalize,
         )
 
-    /** The chip's ✕: hides it for [id] (the clip stays in the history). */
-    fun dismissClipChip(id: Long) = clipboards.dismissClipChip(id)
-
-    /** Clip [id] was tapped in the panel or on the chip: pastes it into the field. */
-    fun onClipPicked(id: Long) = clipboards.onClipPicked(id)
-
-    fun pinClip(id: Long, pinned: Boolean) = clipboards.pinClip(id, pinned)
-
-    fun deleteClip(id: Long) = clipboards.deleteClip(id)
-
-    fun cleanClipUrl(id: Long) = clipboards.cleanClipUrl(id)
-
-    /** "Clear" confirmed: deletes every unpinned clip. */
-    fun clearClips() = clipboards.clearClips()
-
-    private val emojiPanelActions =
+    /** Emoji panel actions; the UI calls these directly. */
+    internal val emojiActions =
         EmojiPanelController(
             emoji,
             emojiSearch,
@@ -870,26 +857,6 @@ class KeyboardController(
             ::switchLayer,
             ::updateAutoCapitalize,
         )
-
-    /** An emoji or kaomoji was picked in the emoji panel (see [EmojiPanelController]). */
-    fun onEmojiPicked(value: String, base: String = value, record: Boolean = true) =
-        emojiPanelActions.onEmojiPicked(value, base, record)
-
-    /** A grid emoji was tapped: inserts its preferred variant, else the default tone, else base. */
-    fun onEmojiTap(item: Emoji) = emojiPanelActions.onEmojiTap(item)
-
-    /** The form of [item] a tap inserts. */
-    internal fun emojiValue(item: Emoji): String = emojiPanelActions.emojiValue(item)
-
-    /** [variant] was chosen from [item]'s long-press popup: inserts it and remembers the choice. */
-    fun onEmojiVariantPicked(item: Emoji, variant: String) =
-        emojiPanelActions.onEmojiVariantPicked(item, variant)
-
-    /** Switches the emoji panel to search: the letters layer, typing edits the query. */
-    fun openEmojiSearch() = emojiPanelActions.openEmojiSearch()
-
-    /** Leaves the emoji search, back to the emoji grid. */
-    fun closeEmojiSearch() = emojiPanelActions.closeEmojiSearch()
 
     /** A key pressed while the emoji search is active: it edits the query and nothing else. */
     private fun onSearchKey(action: KeyAction) {

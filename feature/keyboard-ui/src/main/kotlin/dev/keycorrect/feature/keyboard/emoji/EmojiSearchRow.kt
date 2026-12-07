@@ -50,7 +50,7 @@ internal fun EmojiSearchRow(controller: KeyboardController, onPress: () -> Unit)
     ) {
         CloseButton {
             onPress()
-            controller.closeEmojiSearch()
+            controller.emojiActions.closeEmojiSearch()
         }
         QueryBox(query)
         Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
@@ -63,9 +63,9 @@ internal fun EmojiSearchRow(controller: KeyboardController, onPress: () -> Unit)
             } else {
                 LazyRow(verticalAlignment = Alignment.CenterVertically) {
                     items(results, key = { it.value }) { emoji ->
-                        ResultCell(emoji.name, controller.emojiValue(emoji)) {
+                        ResultCell(emoji.name, controller.emojiActions.emojiValue(emoji)) {
                             onPress()
-                            controller.onEmojiTap(emoji)
+                            controller.emojiActions.onEmojiTap(emoji)
                         }
                     }
                 }

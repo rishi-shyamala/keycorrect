@@ -430,7 +430,7 @@ class SwipeTypingTest {
     fun aSwipeIsIgnoredWhileTheEmojiSearchOwnsTheKeys() {
         start()
         controller.showPanel(KeyboardPanel.Emoji)
-        controller.openEmojiSearch()
+        controller.emojiActions.openEmojiSearch()
         assertThat(controller.swipeTypingActive).isFalse()
         swipe("hello")
         assertThat(text()).isEmpty()

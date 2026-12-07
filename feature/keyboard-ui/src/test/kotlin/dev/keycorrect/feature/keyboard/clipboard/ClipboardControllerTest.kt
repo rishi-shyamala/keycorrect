@@ -116,7 +116,7 @@ class ClipboardControllerTest {
         clipboard.texts[1] = "pasted text"
         start("hi ")
         controller.openClipboard()
-        controller.onClipPicked(1)
+        controller.clipboards.onClipPicked(1)
         assertThat(editor.text.toString()).isEqualTo("hi pasted text")
         assertThat(editor.cursor).isEqualTo(editor.text.length)
         assertThat(clipboard.pasted).containsExactly(1L)
@@ -131,7 +131,7 @@ class ClipboardControllerTest {
         assertThat(editor.composing).isEqualTo("helo")
         val before = sink.events.toList()
         val sentenceBefore = sink.sentence.toList()
-        controller.onClipPicked(1)
+        controller.clipboards.onClipPicked(1)
         assertThat(editor.composing).isEmpty()
         assertThat(editor.text.toString()).isEqualTo("helosecret-ish ")
         // Typing goes on as a new word; the tracker saw the paste as the keyboard's own edit.
@@ -145,19 +145,19 @@ class ClipboardControllerTest {
     fun aFailedPasteKeepsThePanelOpen() {
         start("x")
         controller.openClipboard()
-        controller.onClipPicked(99) // nothing to paste
+        controller.clipboards.onClipPicked(99) // nothing to paste
         assertThat(editor.text.toString()).isEqualTo("x")
         assertThat(controller.panel).isEqualTo(KeyboardPanel.Clipboard)
 
         clipboard.texts[1] = "y"
-        controller.onClipPicked(1)
+        controller.clipboards.onClipPicked(1)
         assertThat(controller.panel).isEqualTo(KeyboardPanel.Keys)
     }
 
     @Test
     fun aMissingClipPastesNothing() {
         start("x")
-        controller.onClipPicked(99)
+        controller.clipboards.onClipPicked(99)
         assertThat(editor.text.toString()).isEqualTo("x")
     }
 
@@ -165,7 +165,7 @@ class ClipboardControllerTest {
     fun pastingIntoASensitiveFieldWorksAndLearnsNothing() {
         clipboard.texts[1] = "123456"
         start(inputType = password)
-        controller.onClipPicked(1)
+        controller.clipboards.onClipPicked(1)
         assertThat(editor.text.toString()).isEqualTo("123456")
         assertThat(sink.isSilent).isTrue()
     }
@@ -208,7 +208,7 @@ class ClipboardControllerTest {
     fun dismissingTheChipHidesItForThatClipOnly() {
         clipboard.fresh = clip(1, "one")
         start()
-        controller.dismissClipChip(1)
+        controller.clipboards.dismissClipChip(1)
         assertThat(controller.stripClip).isNull()
         clipboard.fresh = clip(2, "two")
         assertThat(controller.stripClip?.id).isEqualTo(2L)
@@ -219,7 +219,7 @@ class ClipboardControllerTest {
         clipboard.fresh = clip(1, "one")
         clipboard.texts[1] = "one"
         start()
-        controller.onClipPicked(1)
+        controller.clipboards.onClipPicked(1)
         assertThat(controller.stripClip).isNull()
         assertThat(editor.text.toString()).isEqualTo("one")
     }
@@ -230,7 +230,7 @@ class ClipboardControllerTest {
         clipboard.texts[1] = "hunter2"
         start(inputType = password)
         assertThat(controller.stripClip?.id).isEqualTo(1L)
-        controller.onClipPicked(1)
+        controller.clipboards.onClipPicked(1)
         assertThat(editor.text.toString()).isEqualTo("hunter2")
     }
 
@@ -240,15 +240,15 @@ class ClipboardControllerTest {
     fun pinDeleteCleanAndClearCallThrough() {
         start()
         controller.openClipboard()
-        controller.pinClip(1, true)
-        controller.pinClip(1, false)
+        controller.clipboards.pinClip(1, true)
+        controller.clipboards.pinClip(1, false)
         controller.clipboardPanel.openMenu(2)
-        controller.deleteClip(2)
+        controller.clipboards.deleteClip(2)
         assertThat(controller.clipboardPanel.menuFor).isNull()
-        controller.cleanClipUrl(3)
+        controller.clipboards.cleanClipUrl(3)
         controller.clipboardPanel.askToClear()
         assertThat(controller.clipboardPanel.confirmingClear).isTrue()
-        controller.clearClips()
+        controller.clipboards.clearClips()
         assertThat(clipboard.pins).containsExactly(1L to true, 1L to false).inOrder()
         assertThat(clipboard.deleted).containsExactly(2L)
         assertThat(clipboard.cleaned).containsExactly(3L)
