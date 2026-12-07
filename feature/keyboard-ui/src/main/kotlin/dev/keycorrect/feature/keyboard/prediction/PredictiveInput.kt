@@ -19,21 +19,17 @@ import dev.keycorrect.core.input.AutoCaps
 import dev.keycorrect.core.input.FieldKind
 import dev.keycorrect.core.input.FieldProfile
 import dev.keycorrect.core.input.TextEditor
-import dev.keycorrect.core.learning.AutocorrectReverted
 import dev.keycorrect.core.learning.CommitMethod as Learned
 import dev.keycorrect.core.learning.DeviceClass
 import dev.keycorrect.core.learning.LearningSink
-import dev.keycorrect.core.learning.RevertKind
 import dev.keycorrect.core.learning.SentenceContext
 import dev.keycorrect.core.learning.ShownSuggestion
 import dev.keycorrect.core.learning.UserAction
 import dev.keycorrect.core.learning.WordCommitted
-import dev.keycorrect.core.learning.WordReplaced
 import dev.keycorrect.core.settings.KeyboardSettings
 import dev.keycorrect.feature.keyboard.EditorSelection
 import dev.keycorrect.feature.keyboard.FeedbackKind
 import dev.keycorrect.feature.keyboard.hapticWanted
-import java.nio.CharBuffer
 
 /**
  * The typing side of prediction: owns the composing word, talks to the editor, feeds the decoder
@@ -62,7 +58,7 @@ import java.nio.CharBuffer
  *   closes the window.
  * - *Held revert*. The learning layer is told about an undone (or deleted and retyped) correction
  *   only once the restored word is finished, since the user often undoes a wrong fix in order to
- *   type the word they meant (see [resolveEdit]).
+ *   type the word they meant (see [CorrectionLedger.settle]).
  *
  * Every input event advances the decoder's sequence, so results for older input are dropped. The
  * text before the cursor (≤ [TypingContext.MAX_BEFORE_CHARS]) is read from the editor when input
@@ -148,18 +144,6 @@ internal class PredictiveInput(
 
     /** The composing text [latest] was decoded for. */
     private var latestTyped: String? = null
-    private var undo: Undo? = null
-
-    /** Words kept as typed by tapping the literal chip; not auto-corrected again this session. */
-    private val revertedWords = ArrayDeque<String>()
-
-    /**
-     * The (lower-cased) word whose autocorrection was just taken back: while the user puts it back
-     * it isn't corrected again. Lives only until they move on, so it is no lasting rule. Kept even
-     * where learning is off.
-     */
-    private var retypeGuard: String? = null
-
     private val prompts = StripPrompts(env.scheduler, onStrip)
 
     /** A swipe in progress (nothing is typed until it lifts); see [swipeBegin]. */
@@ -186,11 +170,9 @@ internal class PredictiveInput(
     // it is kept while the gate is closed.
     private val learn = LearningRecorder(learning, clock, wallClock)
     private val shown = ShownTracker()
-    private val memory = WordMemory()
-    private var edit: EditSession? = null
+    private val ledger = CorrectionLedger(learn, cache) { composing.isNotEmpty() }
     private val phrases = PhraseLearning(learn, cache)
     private var pendingSentence: String? = null
-    private var pendingRevertTracked: Tracked? = null
 
     /** Words the user said never to suggest, hidden at once; the model takes over from there. */
     private val blocked = BlockedSuggestions()
@@ -200,29 +182,6 @@ internal class PredictiveInput(
 
     private val backend: PredictionBackend
         get() = env.backend
-
-    private class Undo(
-        val typed: String,
-        val applied: String,
-        val separator: String,
-        /** The autocorrection that was applied. */
-        val correction: Correction?,
-    )
-
-    /** What reverting an autocorrection with the next backspace reports. */
-    private class Correction(
-        val context: List<String>,
-        val tracked: Tracked?,
-        /** The "kept" event, emitted once the undo window closes without a backspace. */
-        var pendingKept: WordCommitted?,
-        /**
-         * The corrected word for the sentence buffer, recorded only once the undo window closes (an
-         * undone correction must not leave the corrected word in the buffer next to the restored
-         * one); see [keep]. Dropped by an undo.
-         */
-        var pendingWord: String? = null,
-        var pendingWordEnd: Boolean = false,
-    )
 
     /**
      * What was true just before a word was finished, captured while the text is still as it was.
@@ -235,7 +194,10 @@ internal class PredictiveInput(
         val phraseKept: Int,
         /** The phrase on the strip when the word was finished. */
         val offered: List<String>,
-        /** The autocorrection whose deleted word this one replaces; see [deletedCorrection]. */
+        /**
+         * The autocorrection whose deleted word this one replaces; see
+         * [CorrectionLedger.replacedCorrection].
+         */
         val replacedCorrection: Tracked?,
     )
 
@@ -274,9 +236,8 @@ internal class PredictiveInput(
         this.settings = settings
         predictionOn = computeCanPredict(profile, settings)
         if (newField) {
-            revertedWords.clear()
+            ledger.newField()
             blocked.clear()
-            memory.clear()
             learn.newSession()
         }
         learn.setField(fieldClass())
@@ -322,7 +283,7 @@ internal class PredictiveInput(
     fun onFinishInput() {
         settleAll()
         resetWordState()
-        memory.clear()
+        ledger.clearMemory()
     }
 
     // ------------------------------------------------------------------ keys
@@ -336,11 +297,11 @@ internal class PredictiveInput(
         }
         dropRecorrect()
         prompts.dismiss()
-        closeUndo()
+        ledger.closeUndo()
         flushSentence(text)
         val c = text.singleOrNull()
         spaceAfterSwipe(c)
-        settleHeldRevert()
+        ledger.settleHeld()
         val composingNow = composing.isNotEmpty()
         if (c != null && composingNow && (c.isLetterOrDigit() || isApostrophe(c))) {
             append(c, touch)
@@ -360,9 +321,9 @@ internal class PredictiveInput(
         }
         dropRecorrect()
         prompts.dismiss()
-        closeUndo()
+        ledger.closeUndo()
         flushSentence(text)
-        settleHeldRevert()
+        ledger.settleHeld()
         separator(text)
     }
 
@@ -383,12 +344,11 @@ internal class PredictiveInput(
         if (swiped != null && deleteSwipedWord(swiped)) return
         flushSentence(null)
         if (composing.isNotEmpty()) {
-            closeUndo()
+            ledger.closeUndo()
             composing.setLength(composing.length - 1)
             touches.removeAt(touches.size - 1)
             if (composing.isEmpty()) {
-                edit?.deleted = true
-                if (pendingRevertTracked == null) retypeGuard = null
+                ledger.wordDeleted()
                 shown.clear()
                 editor.commitText("")
                 invalidateWord()
@@ -399,18 +359,17 @@ internal class PredictiveInput(
             }
             return
         }
-        val pendingUndo = undo
-        undo = null
+        val pendingUndo = ledger.takeUndo()
         if (pendingUndo != null) {
             if (!selectionIsRange && undoCorrection(pendingUndo)) return
-            keep(pendingUndo.correction) // the correction stands as far as we can tell
+            ledger.keep(pendingUndo.correction) // the correction stands as far as we can tell
             cache.invalidate() // the text isn't what we thought: fall back to a plain backspace
         }
-        if (edit != null) endEdit() // deleting on past a word that was being rewritten
+        ledger.endEdit() // deleting on past a word that was being rewritten
         deleteBeforeCursor()
         invalidateWord()
         if (!recomposePreviousWord()) {
-            dropPendingRevert() // the restored word can't be followed any more
+            ledger.dropHeld() // the restored word can't be followed any more
             publish(StripModel.Empty)
         }
     }
@@ -448,7 +407,7 @@ internal class PredictiveInput(
         if (!canPredict()) return
         dropRecorrect()
         prompts.dismiss()
-        closeUndo()
+        ledger.closeUndo()
         flushSentence("\n")
         if (composing.isNotEmpty()) {
             // An editor action (Search, Send, Go...) hands the word to the app as typed, so its own
@@ -456,8 +415,8 @@ internal class PredictiveInput(
             val asTyped = !commitsLineBreak && settings.enterKeepsTyped
             finishWord(separator = null, allowUndo = false, asTyped = asTyped)
         }
-        endEdit()
-        flushPendingRevert() // Enter finishes a restored word as it is
+        ledger.endEdit()
+        ledger.flushHeld() // Enter finishes a restored word as it is
         if (commitsLineBreak) cache.appendBefore("\n")
         invalidateWord()
         publish(StripModel.Empty)
@@ -469,10 +428,10 @@ internal class PredictiveInput(
 
     /** The layer changed: a word in progress ends as typed. */
     fun onLayerSwitch() {
-        closeUndo()
+        ledger.closeUndo()
         prompts.dismiss()
         finishAsTyped()
-        endEdit()
+        ledger.endEdit()
     }
 
     // ------------------------------------------------------------------ selection changes
@@ -515,7 +474,7 @@ internal class PredictiveInput(
      */
     fun endComposingForMove() {
         if (composing.isNotEmpty()) editor.finishComposingText()
-        dropPendingRevert()
+        ledger.dropHeld()
         abandonWord()
         phrases.judgeTaken()
         phrases.clear()
@@ -652,10 +611,10 @@ internal class PredictiveInput(
             return true
         }
         prompts.dismiss()
-        closeUndo()
+        ledger.closeUndo()
         flushSentence(null)
-        settleHeldRevert()
-        retypeGuard = null
+        ledger.settleHeld()
+        ledger.moveOn()
         val rank = slotRank(slot)
         invalidateWord()
         var pre: Pre? = null
@@ -691,10 +650,10 @@ internal class PredictiveInput(
         swipe?.let { if (replaceSwipedWord(it, slot)) return }
         swipe = null
         prompts.dismiss()
-        closeUndo()
+        ledger.closeUndo()
         flushSentence(null)
-        settleHeldRevert()
-        retypeGuard = null // a strip tap moves on from the restored word, however it is settled
+        ledger.settleHeld()
+        ledger.moveOn() // a strip tap moves on from the restored word, however it is settled
         when (slot.kind) {
             SlotKind.Literal -> keepLiteral()
             SlotKind.Emoji -> pickEmoji(slot)
@@ -749,7 +708,7 @@ internal class PredictiveInput(
 
     /** Commits [text] as it is, without decoding anything for it. */
     private fun commitPlain(text: String) {
-        endEdit()
+        ledger.endEdit()
         editor.commitText(text)
         invalidateWord()
         if (prompts.base != StripModel.Empty) publish(StripModel.Empty)
@@ -767,7 +726,7 @@ internal class PredictiveInput(
         if (composing.isNotEmpty()) {
             finishWord(separator = text, allowUndo = true)
         } else {
-            endEdit()
+            ledger.endEdit()
             editor.commitText(text)
             invalidateWord()
         }
@@ -783,7 +742,7 @@ internal class PredictiveInput(
      */
     private fun finishWord(separator: String?, allowUndo: Boolean, asTyped: Boolean = false) {
         val typed = composing.toString()
-        val keptAsTyped = userKeepsAsTyped(typed)
+        val keptAsTyped = ledger.keepsAsTyped(typed)
         val touchList = ArrayList(touches)
         val pre = capturePre()
         val decision = decide(typed).takeUnless { asTyped }
@@ -821,12 +780,13 @@ internal class PredictiveInput(
                 )
             }
         val undoSeparator = separator
-        undo =
+        ledger.openUndo(
             if (canUndo && undoSeparator != null) {
                 Undo(typed, committed, undoSeparator, correction)
             } else null
+        )
         if (!asTyped) wordFeedback(decision, typed, separator, keptAsTyped)
-        if (pendingRevertTracked == null) retypeGuard = null // the restored word is settled
+        ledger.moveOnUnlessHeld() // the restored word is settled
     }
 
     /**
@@ -878,15 +838,6 @@ internal class PredictiveInput(
     /** Whether a tap may add a word here: an explicit act, but never in incognito. */
     private fun canAddWords() = profile?.wordsCanBeAdded == true && !settings.incognito
 
-    /** The user has explicitly said to keep [word] as typed: no need to buzz about it. */
-    private fun userKeepsAsTyped(word: String): Boolean {
-        val editing = edit?.tracked
-        return word.lowercase() in revertedWords ||
-            retypeGuard?.let { sameWord(it, word) } == true ||
-            (editing != null && editing.autocorrected && sameWord(word, editing.typed)) ||
-            deletedCorrection(word) != null
-    }
-
     /**
      * What to do with [typed] at a separator, from the freshest result (decoding now if needed).
      */
@@ -926,16 +877,11 @@ internal class PredictiveInput(
 
     private fun autocorrectAllowed(word: String): Boolean {
         val p = profile ?: return false
-        // The user is putting back what an autocorrection replaced: not this time.
-        val editing = edit?.tracked
-        if (editing != null && editing.autocorrected && sameWord(word, editing.typed)) return false
-        if (retypeGuard?.let { sameWord(it, word) } == true) return false
-        // The corrected word was deleted and this is the word they typed originally, put back.
-        if (deletedCorrection(word) != null) return false
+        if (ledger.isPuttingBack(word)) return false // not this time
         return settings.autocorrectEnabled &&
             p.autocorrectEnabled &&
             !(word.isNotEmpty() && isApostrophe(word.last())) &&
-            word.lowercase() !in revertedWords
+            !ledger.wasKeptLiteral(word)
     }
 
     /**
@@ -962,27 +908,17 @@ internal class PredictiveInput(
         if (!replaceVerified(u.applied + u.separator, restored, compose = !keepsSeparator)) {
             return false
         }
-        edit = null
-        u.correction?.pendingWord = null // the corrected word is not recorded; see below
-        u.correction?.let { reportImmediateRevert(it) }
+        ledger.undone(u, keepsSeparator)
         if (keepsSeparator) {
-            flushPendingRevert() // finished as typed, punctuation already there: a keep
             if (u.typed.any { it.isLetter() }) {
                 learn.sentenceWord(u.typed, SentenceContext.endsSentence(u.separator))
             }
-            // Still no auto-correction if the user backspaces the punctuation and finishes again.
-            retypeGuard = u.typed.lowercase()
             invalidateWord()
             publishIdle()
             return true
         }
         composing.append(u.typed)
         repeat(u.typed.length) { touches.add(null) }
-        val held = u.correction?.tracked
-        if (learn.open && held != null && pendingRevertTracked === held) {
-            edit = EditSession(u.typed, held)
-        }
-        retypeGuard = u.typed.lowercase() // after the hold: holding another revert clears it
         requestWord()
         return true
     }
@@ -1010,7 +946,7 @@ internal class PredictiveInput(
         }
         composing.append(word)
         repeat(word.length) { touches.add(null) }
-        beginEdit(word)
+        ledger.beginEdit(word)
         requestWord()
         return true
     }
@@ -1060,7 +996,7 @@ internal class PredictiveInput(
                     slot.isSplit,
                 )
         }
-        retypeGuard = null // settling a held revert may have set it again; the word is dealt with
+        ledger.moveOn() // settling a held revert may have set it again; the word is dealt with
         publishIdle()
     }
 
@@ -1082,7 +1018,7 @@ internal class PredictiveInput(
         abandonWord()
         phrases.judgeTaken()
         phrases.clear()
-        retypeGuard = null
+        ledger.moveOn()
         // Recents and variant memory key on the grid emoji the form belongs to. Nothing is
         // remembered where the field asks for no learning (incognito tabs and the like).
         if (profile?.learningEnabled == true) {
@@ -1103,8 +1039,7 @@ internal class PredictiveInput(
             editor.finishComposingText()
             if (space) editor.commitText(" ")
         }
-        revertedWords.addLast(typed.lowercase())
-        while (revertedWords.size > MAX_REVERTED) revertedWords.removeFirst()
+        ledger.keepLiteral(typed)
         completeWord(
             typed,
             typed,
@@ -1116,7 +1051,7 @@ internal class PredictiveInput(
             if (space) false else null,
             false,
         )
-        retypeGuard = null // the literal is kept (and remembered in revertedWords)
+        ledger.moveOn() // the literal is kept (and remembered in revertedWords)
         publish(StripModel.Empty)
         if (canAddWords() && isUnknownPlainWord(typed)) {
             // A tap on the typed word adds it when the strip offered the "+" for it.
@@ -1325,13 +1260,13 @@ internal class PredictiveInput(
 
     private fun commitSwipe(words: List<String>) {
         prompts.dismiss()
-        closeUndo()
+        ledger.closeUndo()
         val prior = swipe
         swipe = null
         val top = words[0]
         flushSentence(top)
-        settleHeldRevert()
-        if (composing.isNotEmpty()) finishAsTyped() else endEdit()
+        ledger.settleHeld()
+        if (composing.isNotEmpty()) finishAsTyped() else ledger.endEdit()
         ensureContext()
         val space = swipeNeedsSpace(prior != null)
         val pre = capturePre()
@@ -1343,7 +1278,7 @@ internal class PredictiveInput(
         // Learned like a picked suggestion, but with no touches: a swipe says nothing about where
         // the finger lands on a key.
         completeWord("", top, Learned.Gesture, null, pre, emptyList(), null, null, false)
-        retypeGuard = null
+        ledger.moveOn()
         val word = SwipedWord(words, 0, space)
         swipe = word
         publishQuiet(swipeStrip(word))
@@ -1402,18 +1337,14 @@ internal class PredictiveInput(
         if (!cache.beforeReadable || !before.endsWith(word.text)) return false
         if (word.addedSpace && (before.length < n || before[before.length - n] != ' ')) return false
         pendingSentence = null // the word never happened: no sentence-buffer entry
-        closeUndo()
-        endEdit()
+        ledger.closeUndo()
+        ledger.endEdit()
         editor.deleteSurroundingText(n, 0)
-        if (learn.open) {
-            memory
-                .find(word.text, SentenceContext.lastWords(cache.before), learn.now())
-                ?.let(memory::remove)
-        }
+        ledger.forget(word.text)
         shown.clear()
         invalidateWord()
         if (!recomposePreviousWord()) {
-            dropPendingRevert()
+            ledger.dropHeld()
             publish(StripModel.Empty)
         }
         return true
@@ -1437,26 +1368,18 @@ internal class PredictiveInput(
             return true
         }
         prompts.dismiss()
-        closeUndo()
+        ledger.closeUndo()
         pendingSentence = null // replaced below
         val replacement = word.words[index]
         var pre: Pre? = null
         replaceBefore(old.length, replacement) {
             // The word's context is the text before it: the cache now says so.
-            edit =
-                if (learn.open) {
-                    EditSession(
-                        old,
-                        memory.find(old, SentenceContext.lastWords(cache.before), learn.now()),
-                    )
-                } else {
-                    null
-                }
+            ledger.beginEdit(old, dropsOtherHeld = false)
             pre = capturePre()
         }
         invalidateWord()
         completeWord("", replacement, Learned.Gesture, null, pre, emptyList(), null, null, false)
-        retypeGuard = null
+        ledger.moveOn()
         word.current = index
         publishQuiet(swipeStrip(word))
         return true
@@ -1580,7 +1503,7 @@ internal class PredictiveInput(
         editor.finishComposingText()
         clearComposing()
         completeWord(typed, typed, Learned.Typed, null, pre, touchList, null, null, false)
-        if (pendingRevertTracked == null) retypeGuard = null
+        ledger.moveOnUnlessHeld()
         invalidateWord()
         publish(StripModel.Empty)
     }
@@ -1590,12 +1513,10 @@ internal class PredictiveInput(
         swiping = null
         recorrect = null
         dropPendingSwipe()
-        retypeGuard = null
         clearComposing()
         editor.reset()
         latest = null
-        closeUndo()
-        endEdit()
+        ledger.reset()
         shown.clear()
         loop.advance()
         prompts.cancelNever()
@@ -1697,14 +1618,10 @@ internal class PredictiveInput(
     }
 
     private fun wipeLearning() {
-        memory.clear()
+        ledger.wipe()
         shown.clear()
-        edit = null
         phrases.clear()
         pendingSentence = null
-        pendingRevertTracked = null
-        undo?.correction?.pendingKept = null
-        undo?.correction?.pendingWord = null
     }
 
     /**
@@ -1713,204 +1630,16 @@ internal class PredictiveInput(
      */
     private fun settleAll() {
         finishAsTyped()
-        closeUndo()
-        endEdit()
-        dropPendingRevert() // the field changed before the restored word was finished
+        ledger.settleAll()
         phrases.judgeTaken()
         phrases.clear()
         flushSentence(null)
     }
 
-    /** The undo window closed without a backspace: the autocorrection stood. */
-    private fun closeUndo() {
-        val u = undo ?: return
-        undo = null
-        keep(u.correction)
-    }
-
-    private fun keep(c: Correction?) {
-        if (c == null) return
-        c.pendingWord?.let { learn.sentenceWord(it, c.pendingWordEnd) }
-        c.pendingWord = null
-        val event = c.pendingKept ?: return
-        c.pendingKept = null
-        learn.emit(event)
-    }
-
-    /**
-     * One backspace took the correction back (rows 6, 7, 22). Nothing is reported yet: the user may
-     * be undoing a wrong fix to type the word they meant. The revert is held until the restored
-     * word is finished (see [resolveEdit]).
-     */
-    private fun reportImmediateRevert(c: Correction) {
-        c.pendingKept = null
-        val t = c.tracked ?: return
-        if (!learn.open) return
-        hold(t, RevertKind.ImmediateBackspace)
-    }
-
-    /**
-     * Holds the revert of [t], whose restored word [Tracked.typed] is in the text, until it is
-     * finished. Settled by [resolveEdit] (edited or swapped), [flushPendingRevert] (the user moved
-     * on, so it was kept) or [dropPendingRevert] (abandoned: nothing is reported).
-     */
-    private fun hold(t: Tracked, kind: RevertKind) {
-        if (pendingRevertTracked != null && pendingRevertTracked !== t) flushPendingRevert()
-        t.undone = kind
-        pendingRevertTracked = t
-        retypeGuard = t.typed.lowercase()
-    }
-
-    /** The user typed on without touching the restored word: it stands, so the revert is a keep. */
-    private fun flushPendingRevert() {
-        retypeGuard = null
-        val t = pendingRevertTracked ?: return
-        pendingRevertTracked = null
-        val kind = t.undone
-        t.undone = null
-        memory.remove(t)
-        if (edit?.tracked === t) edit?.tracked = null
-        if (kind == null || !learn.open) return
-        learn.emit(
-            AutocorrectReverted(
-                learn.stamp(),
-                learn.profile,
-                t.context,
-                t.typed,
-                t.committed,
-                kind,
-                t.typed,
-            )
-        )
-    }
-
-    /**
-     * The restored word was abandoned (deleted entirely, or the field or cursor changed before it
-     * was finished): there is no evidence either way, so nothing is reported.
-     */
-    private fun dropPendingRevert() {
-        retypeGuard = null
-        val t = pendingRevertTracked ?: return
-        pendingRevertTracked = null
-        t.undone = null
-        memory.remove(t)
-        if (edit?.tracked === t) edit?.tracked = null
-    }
-
-    /** A key was typed: if no restored word is being edited, it was left alone and stands. */
-    private fun settleHeldRevert() {
-        if (edit == null && composing.isEmpty()) flushPendingRevert()
-    }
-
-    /** The word [word] before the cursor was re-composed for editing. */
-    private fun beginEdit(word: String) {
-        edit = null
-        if (!learn.open) return
-        val found = memory.find(word, SentenceContext.lastWords(cache.before), learn.now())
-        if (pendingRevertTracked != null && pendingRevertTracked !== found) dropPendingRevert()
-        edit = EditSession(word, found)
-    }
-
-    /** The edit was abandoned (the user moved on without finishing the word). */
-    private fun endEdit() {
-        val e = edit ?: return
-        edit = null
-        val held = pendingRevertTracked
-        if (held != null && e.tracked === held) dropPendingRevert()
-    }
-
-    private enum class Resolution {
-        None,
-        Unchanged,
-        Reported,
-
-        /** An autocorrection's typed word is back and held; the caller adds no new word for it. */
-        Deferred,
-    }
-
-    /**
-     * A re-composed word ended as [x]. If it was a remembered word, says what happened to it: an
-     * autocorrection put back, edited or swapped for a suggestion; or any other word replaced.
-     *
-     * An undone or deleted-and-retyped autocorrection of T into C is classified by how the restored
-     * word ends, not by the undo itself:
-     * - finished as T again: nothing yet, it is [Resolution.Deferred] (a keep once the user moves
-     *   on, see [flushPendingRevert]; an edit of it later is judged here again);
-     * - finished as an X ≠ T related to T or C: `EditedLater` with X (the user meant X; no keep),
-     *   or `SwitchedToSuggestion` if X came from a suggestion tap;
-     * - finished as C, or as an unrelated word: nothing is reported (a rewording, not a verdict on
-     *   the correction);
-     * - abandoned or left with the field: [dropPendingRevert], nothing is reported.
-     */
-    private fun resolveEdit(s: EditSession?, x: String, viaPick: Boolean): Resolution {
-        if (s == null) return Resolution.None
-        val t = s.tracked
-        if (t == null) {
-            return if (sameWord(x, s.original)) Resolution.Unchanged else Resolution.None
-        }
-        val held = t.undone
-        if (pendingRevertTracked === t) pendingRevertTracked = null
-        t.undone = null
-        // A held revert waits for the user, not for the clock.
-        if (held == null && !memory.isFresh(t, learn.now())) {
-            memory.remove(t)
-            return if (sameWord(x, s.original)) Resolution.Unchanged else Resolution.None
-        }
-        if (held == null && sameWord(x, t.committed)) return Resolution.Unchanged
-        val profile = learn.profile
-        if (t.autocorrected) {
-            if (!sameWord(x, t.committed) && sameWord(x, t.typed)) {
-                val kind =
-                    when {
-                        s.deleted -> RevertKind.DeletedAndRetyped
-                        held != null -> held
-                        else -> RevertKind.EditedLater
-                    }
-                hold(t, kind)
-                return Resolution.Deferred
-            }
-            memory.remove(t)
-            retypeGuard = null
-            val kind =
-                when {
-                    sameWord(x, t.committed) -> null
-                    !relatedEdit(t.typed, t.committed, x) -> null
-                    viaPick -> RevertKind.SwitchedToSuggestion
-                    else -> RevertKind.EditedLater
-                }
-            if (kind == null) return Resolution.None
-            learn.emit(
-                AutocorrectReverted(
-                    learn.stamp(),
-                    profile,
-                    t.context,
-                    t.typed,
-                    t.committed,
-                    kind,
-                    x,
-                )
-            )
-            return Resolution.Reported
-        }
-        memory.remove(t)
-        learn.emit(
-            WordReplaced(
-                learn.stamp(),
-                profile,
-                t.context,
-                t.committed,
-                x,
-                t.picked,
-                learn.now() - t.at,
-            )
-        )
-        return Resolution.Reported
-    }
-
     /** A word that learning must not see (an expansion, a shortcut). */
     private fun abandonWord() {
         shown.clear()
-        endEdit()
+        ledger.endEdit()
     }
 
     /** What is true just before a word is finished, read while the text is still as it was. */
@@ -1925,66 +1654,8 @@ internal class PredictiveInput(
             shown.snapshot(learn.now()),
             kept,
             offered(),
-            if (known && edit?.tracked == null) deletedCorrection(null, context) else null,
+            if (known) ledger.replacedCorrection(context) else null,
         )
-    }
-
-    /**
-     * The remembered autocorrection T→C whose corrected word C was deleted from the text, so that
-     * the word now being written ([typed], or any word when null) stands where C stood, whether or
-     * not the deletion went through a re-composed word. Found by what the text says, not by an
-     * [EditSession]: a session ends at any unrelated edit or cursor report, while the deletion of a
-     * word the user wrote a moment ago can take many keystrokes (and characters typed after the
-     * word and deleted again). Needs the same evidence as everything else here, checked against the
-     * editor's text: the word is still inside the tracking window, the words before the one being
-     * written are the words that were before C ([context]), and C no longer stands after them
-     * anywhere in the text around the cursor. Null when that can't be verified.
-     */
-    private fun deletedCorrection(
-        typed: String?,
-        context: List<String>? = null,
-    ): Tracked? {
-        if (!learn.open || typed != null && typed.isEmpty()) return null
-        if (!cache.beforeReadable || !cache.afterKnown) return null
-        val now = learn.now()
-        if (memory.size == 0) return null
-        return memory
-            .autocorrections({ context ?: SentenceContext.lastWords(cache.before) }, typed, now)
-            .firstOrNull { !standsInText(it) }
-    }
-
-    /** Whether the corrected word of [t] still stands after its context in the cached text. */
-    private fun standsInText(t: Tracked): Boolean {
-        val text =
-            if (cache.after.isEmpty()) cache.before.toString() else "${cache.before} ${cache.after}"
-        val word = t.committed
-        var from = 0
-        while (true) {
-            val i = text.indexOf(word, from, ignoreCase = true)
-            if (i < 0) return false
-            val end = i + word.length
-            val bounded =
-                (i == 0 || !isWordChar(text[i - 1])) &&
-                    (end == text.length || !isWordChar(text[end]))
-            // A view, not a copy: this runs for every match of a common word like "the".
-            if (bounded && SentenceContext.lastWords(CharBuffer.wrap(text, 0, i)) == t.context) {
-                return true
-            }
-            from = i + 1
-        }
-    }
-
-    private fun isWordChar(c: Char) = c.isLetterOrDigit() || isApostrophe(c)
-
-    /**
-     * The session that explains how [pre]'s word came to be: the one being edited, or, for a word
-     * written where a deleted corrected word stood, one made from the memory of that correction.
-     */
-    private fun sessionFor(pre: Pre): EditSession? {
-        val current = edit
-        if (current?.tracked != null) return current
-        val t = pre.replacedCorrection ?: return current
-        return EditSession(t.committed, t).also { it.deleted = true }
     }
 
     private fun offered(): List<String> {
@@ -2022,13 +1693,11 @@ internal class PredictiveInput(
     ): Correction? {
         shown.clear()
         if (pre == null) {
-            endEdit()
+            ledger.endEdit()
             return null
         }
-        val session = sessionFor(pre)
-        edit = null
         val isPick = method.isPick()
-        val resolution = resolveEdit(session, committed, isPick)
+        val resolution = ledger.settle(pre.replacedCorrection, committed, isPick)
         phrases.advance(committed, pre.phraseKept, pre.offered, pre.context, startWatch = true)
         if (resolution == Resolution.Unchanged) return null
         val settled = resolution == Resolution.Reported || resolution == Resolution.Deferred
@@ -2036,7 +1705,7 @@ internal class PredictiveInput(
         val tracked =
             if (resolution == Resolution.Deferred) null
             else Tracked(typed, committed, pre.context, method, learn.now(), runnerUp)
-        tracked?.let(memory::add)
+        tracked?.let(ledger::remember)
         // A split ("ofthe" -> "of the") is two words: the classifier learns only the typed -> split
         // pair from its event, never the joined text; each half goes to the sentence buffer.
         val event =
@@ -2063,7 +1732,7 @@ internal class PredictiveInput(
             }
         var correction: Correction? = null
         if (method == Learned.Autocorrected && canUndo) {
-            correction = Correction(pre.context, tracked, event)
+            correction = Correction(tracked, event)
         } else if (event != null) {
             learn.emit(event)
         }
@@ -2110,17 +1779,15 @@ internal class PredictiveInput(
     private fun takePhrase(text: String, pre: Pre?, trailingSpace: Boolean) {
         shown.clear()
         if (pre == null) {
-            endEdit()
+            ledger.endEdit()
             return
         }
         val words = phraseWords(text)
         if (words.isEmpty()) {
-            endEdit()
+            ledger.endEdit()
             return
         }
-        val session = sessionFor(pre)
-        edit = null
-        resolveEdit(session, words.first(), viaPick = true)
+        ledger.settle(pre.replacedCorrection, words.first(), viaPick = true)
         phrases.advance(words.first(), pre.phraseKept, pre.offered, pre.context, startWatch = false)
         phrases.take(words, pre.context)
         words.forEachIndexed { i, w ->
@@ -2145,7 +1812,6 @@ internal class PredictiveInput(
     private companion object {
         const val MAX_CANDIDATES = 3
         const val MAX_PHRASE_WORDS = 4
-        const val MAX_REVERTED = 16
 
         /** Separators that make the word before them part of an address or path. */
         const val ADDRESS_SEPARATORS = "@/\\_"
