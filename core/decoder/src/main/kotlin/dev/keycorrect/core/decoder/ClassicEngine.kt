@@ -94,7 +94,7 @@ class ClassicEngine(
     swipeEncoder: () -> SwipeEncoder? = { null },
 ) : PredictiveEngine, GestureEngine {
     /** The autocorrect policy; adjust [AutocorrectPolicy.threshold] to tune aggressiveness. */
-    val autocorrectPolicy = AutocorrectPolicy(config.autocorrect)
+    val autocorrectPolicy = AutocorrectPolicy(config.autocorrect, config.split)
 
     override val info =
         EngineInfo(
@@ -562,6 +562,7 @@ class ClassicEngine(
                         literalIsDictionaryWord = literalNode >= 0,
                         literalIsUserWord = literalIsUser,
                         candidates = ranked.filter { it.text != text && !it.isSplit },
+                        split = split,
                         field = field,
                         allowed = request.autocorrectAllowed,
                         sentenceInitial = sentenceInitial,
@@ -571,19 +572,6 @@ class ClassicEngine(
                     random ?: wordRandom(text, request.context.before),
                 )
             }
-        val autocorrect =
-            if (pronoun != null) {
-                decision.chosen
-            } else {
-                when (
-                    splitVerdict(split, decision, literal, ranked, text, sentenceInitial, request)
-                ) {
-                    SplitVerdict.Apply -> split
-                    SplitVerdict.KeepTyped -> null
-                    SplitVerdict.None -> decision.chosen
-                }
-            }
-        val runnerUp = if (autocorrect === decision.chosen) decision.runnerUp else null
 
         var phrase: Candidate? = null
         if (request.maxPhraseWords >= 2 && !autocorrectPolicy.blocksField(field)) {
@@ -598,7 +586,7 @@ class ClassicEngine(
                     )
             }
         }
-        return RankedPrediction(literal, out, autocorrect, phrase, runnerUp)
+        return RankedPrediction(literal, out, decision.chosen, phrase, decision.runnerUp)
     }
 
     /** True if the unknown [key] is an apostrophe-less contraction ("dont"): never split. */
@@ -662,60 +650,6 @@ class ClassicEngine(
             )
         return RankedCandidate(text, breakdown.total(config.scoring), breakdown, -1, null, true)
             .also { it.rank = -1 }
-    }
-
-    /**
-     * What the split does to the autocorrect when [SplitConfig.autocorrect] is on and the policy
-     * allows it: [SplitVerdict.Apply] if it beats the literal, the regular autocorrect and the best
-     * other complete word by [SplitConfig.autocorrectMargin]; [SplitVerdict.KeepTyped] if it comes
-     * within [SplitConfig.vetoMargin] of the regular autocorrect (two readings too close to call,
-     * so the typed text stays); otherwise [SplitVerdict.None].
-     */
-    @Suppress("LongParameterList") // One decision's inputs.
-    private fun splitVerdict(
-        split: RankedCandidate?,
-        decision: AutocorrectDecision,
-        literal: RankedCandidate,
-        ranked: List<RankedCandidate>,
-        text: String,
-        sentenceInitial: Boolean,
-        request: PredictRequest,
-    ): SplitVerdict {
-        if (split == null || !config.split.autocorrect) return SplitVerdict.None
-        val input =
-            AutocorrectInput(
-                literal = text,
-                literalScore = literal.score,
-                literalIsDictionaryWord = false,
-                literalIsUserWord = false,
-                candidates = emptyList(),
-                field = request.context.field,
-                allowed = request.autocorrectAllowed,
-                sentenceInitial = sentenceInitial,
-            )
-        val allowed = autocorrectPolicy.allowsSplit(input) && !pers.isSuppressed(text, split.text)
-        val bestWord = ranked.firstOrNull { !it.isSplit && it.breakdown.completionChars == 0 }
-        val rival =
-            maxOf(
-                literal.score,
-                decision.chosen?.score ?: literal.score,
-                bestWord?.score ?: literal.score,
-            )
-        val chosen = decision.chosen
-        return when {
-            !allowed -> SplitVerdict.None
-            split.score - rival >= config.split.autocorrectMargin -> SplitVerdict.Apply
-            config.split.veto &&
-                chosen != null &&
-                split.score >= chosen.score - config.split.vetoMargin -> SplitVerdict.KeepTyped
-            else -> SplitVerdict.None
-        }
-    }
-
-    private enum class SplitVerdict {
-        Apply,
-        KeepTyped,
-        None,
     }
 
     /** The finite [PredictRequest.lmBonus] of [text], else 0. */

@@ -29,6 +29,8 @@ class AutocorrectInput(
      * best); a suppressed runner-up is never picked in a tie.
      */
     val isSuppressed: (String) -> Boolean = { false },
+    /** The missing-space split of the (unknown) literal, if any; never part of [candidates]. */
+    val split: RankedCandidate? = null,
 )
 
 /** [chosen] is the correction to apply (or null); [runnerUp] the near-tied alternative, if any. */
@@ -60,7 +62,10 @@ class AutocorrectDecision(val chosen: RankedCandidate?, val runnerUp: RankedCand
  * names or brands: an unknown one is corrected only when the sole edit is one adjacent
  * transposition, and a known one is never turned into a lowercase dictionary word.
  */
-class AutocorrectPolicy(val config: AutocorrectConfig = AutocorrectConfig()) {
+class AutocorrectPolicy(
+    val config: AutocorrectConfig = AutocorrectConfig(),
+    val split: SplitConfig = SplitConfig(),
+) {
     /**
      * Minimum score advantage over the literal for a misspelling. Starts at the configured value;
      * Phase 3 raises it when users revert corrections and lowers it when they accept them.
@@ -83,8 +88,42 @@ class AutocorrectPolicy(val config: AutocorrectConfig = AutocorrectConfig()) {
     /** The candidate to apply, or null to keep the literal; exact ties go to the first. */
     fun choose(input: AutocorrectInput): RankedCandidate? = decide(input, null).chosen
 
-    /** Like [choose] plus the near-tied runner-up; [random] breaks ties within `tieEpsilon`. */
+    /**
+     * Like [choose] plus the near-tied runner-up; [random] breaks ties within `tieEpsilon`. A
+     * missing-space [AutocorrectInput.split] is a candidate kind of its own (see [splitDecision]).
+     */
     fun decide(input: AutocorrectInput, random: Random?): AutocorrectDecision {
+        val word = decideWord(input, random)
+        return input.split?.let { splitDecision(input, it, word) } ?: word
+    }
+
+    /**
+     * What [split] does to the [word] decision when [SplitConfig.autocorrect] is on and
+     * [allowsSplit] agrees: it is applied if it beats the literal and the best complete word by
+     * [SplitConfig.autocorrectMargin]; if it comes within [SplitConfig.vetoMargin] of the word
+     * correction (two readings too close to call) the typed text stays; otherwise [word] stands.
+     */
+    private fun splitDecision(
+        input: AutocorrectInput,
+        split: RankedCandidate,
+        word: AutocorrectDecision,
+    ): AutocorrectDecision {
+        if (!this.split.autocorrect || !allowsSplit(input) || input.isSuppressed(split.text)) {
+            return word
+        }
+        val bestWord = input.candidates.firstOrNull { it.breakdown.completionChars == 0 }
+        val rival = maxOf(input.literalScore, bestWord?.score ?: input.literalScore)
+        val chosen = word.chosen
+        return when {
+            split.score - rival >= this.split.autocorrectMargin -> AutocorrectDecision(split, null)
+            this.split.veto &&
+                chosen != null &&
+                split.score >= chosen.score - this.split.vetoMargin -> AutocorrectDecision.None
+            else -> word
+        }
+    }
+
+    private fun decideWord(input: AutocorrectInput, random: Random?): AutocorrectDecision {
         if (!input.allowed || blocksField(input.field)) return AutocorrectDecision.None
         if (input.literal.length < config.minLiteralLength || protects(input.literal)) {
             return AutocorrectDecision.None
@@ -158,7 +197,7 @@ class AutocorrectPolicy(val config: AutocorrectConfig = AutocorrectConfig()) {
      * the same gates as a correction (field, shape, length, user word, mid-sentence capital), and
      * never in name or address fields. The score margin is the caller's.
      */
-    fun allowsSplit(input: AutocorrectInput): Boolean {
+    private fun allowsSplit(input: AutocorrectInput): Boolean {
         val first = input.literal.firstOrNull { it.isLetter() }
         val capital = first != null && first.isUpperCase() && input.literal[0] == first
         return input.allowed &&
