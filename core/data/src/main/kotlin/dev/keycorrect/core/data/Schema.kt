@@ -105,7 +105,10 @@ internal object Schema {
         db.execSQL("CREATE INDEX clips_created_at ON clips (created_at)")
     }
 
-    /** v6: the built-in tune overlay (N-26); the lifetime counters live in `learning_meta`. */
+    /**
+     * v6: the built-in tune overlay (N-26); the lifetime counters went into `learning_meta` (until
+     * v7).
+     */
     fun migrateV5ToV6(db: SupportSQLiteDatabase) {
         db.execSQL(
             "CREATE TABLE learning_tune (prev TEXT NOT NULL, word TEXT NOT NULL, " +

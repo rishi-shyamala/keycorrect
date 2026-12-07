@@ -7,11 +7,14 @@ import kotlinx.serialization.json.Json
  * The one serialized form of learned data outside the backup file: the database keeps the state
  * ([PersistedLearning]) and each journal entry ([LearningUpdate]) as JSON. Defaults are written, so
  * a later change of a default never changes what an old file means; unknown keys are ignored.
+ * Non-finite doubles are allowed: one stray Infinity in a learned sum must never block every later
+ * save (this is internal storage, not the backup format).
  */
 object LearningJson {
     private val json = Json {
         encodeDefaults = true
         ignoreUnknownKeys = true
+        allowSpecialFloatingPointValues = true
     }
 
     fun encodeState(state: PersistedLearning): ByteArray =
