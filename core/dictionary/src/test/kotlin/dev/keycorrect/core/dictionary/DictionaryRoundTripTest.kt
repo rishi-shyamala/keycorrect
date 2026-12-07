@@ -143,7 +143,7 @@ class DictionaryRoundTripTest {
         assertThat(d.wordCount).isEqualTo(2)
         assertThat(d.wordId("a")).isEqualTo(-1)
         assertThat(d.childCount(d.root)).isEqualTo(0)
-        assertThat(d.bigramLogProb(0, 1)).isNull()
+        assertThat(d.bigramLogProbOrNaN(0, 1)).isNaN()
         assertThat(d.topSuccessors(0, 5)).isEmpty()
     }
 

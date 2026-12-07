@@ -182,6 +182,24 @@ class TieRuleTest {
     }
 
     @Test
+    fun aForcedFixYieldsOnlyToALargeLearnedThresholdRaise() {
+        val policy = AutocorrectPolicy()
+        val forced =
+            RankedCandidate(
+                "don't",
+                -19f,
+                ScoreBreakdown(0f, 0f, 0f, 0f, 1, 0, CandidateSource.Dictionary),
+                0,
+                forced = true,
+            )
+        // Slack = (score - literal) + runner-up margin = 1 + 0.7; the base threshold never applies.
+        val slack = 1f + AutocorrectConfig().runnerUpMargin
+        assertThat(policy.choose(input(false, forced, delta = slack - 0.1f))?.text)
+            .isEqualTo("don't")
+        assertThat(policy.choose(input(false, forced, delta = slack + 0.1f))).isNull()
+    }
+
+    @Test
     fun thresholdDeltaShiftsTheGateButRealWordsOnlyGetStricter() {
         // The short real-word margin is off so "tset" gets the general real-word margin.
         val policy = AutocorrectPolicy(AutocorrectConfig(shortRealWordMargin = 6f))

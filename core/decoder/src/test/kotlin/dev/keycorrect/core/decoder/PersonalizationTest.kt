@@ -367,9 +367,11 @@ class PersonalizationTest {
         val p = Fake(ranker = { if (it.rank == 2) 50f else 0f })
         val r = engine(p).predictRanked(req).candidates
         assertThat(r.first().text).isEqualTo(third.text)
+        assertThat(r.first().breakdown.ranker).isEqualTo(50f)
         assertThat(r.first().score)
             .isWithin(1e-3f)
-            .of(r.first().breakdown.total(ClassicConfig().scoring) + 50f)
+            .of(r.first().breakdown.total(ClassicConfig().scoring))
+        assertThat(r.first().score).isWithin(1e-3f).of(third.score + 50f)
     }
 
     @Test

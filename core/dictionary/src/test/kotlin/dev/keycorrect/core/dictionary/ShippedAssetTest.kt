@@ -25,7 +25,7 @@ class ShippedAssetTest {
         assertThat(d.keyOf(the)).isEqualTo("the")
         assertThat(d.topSuccessors(Dictionary.BOS_ID, 8)).isNotEmpty()
         assertThat(d.topSuccessors(the, 8)).isNotEmpty()
-        assertThat(d.bigramLogProb(Dictionary.BOS_ID, the)).isNotNull()
+        assertThat(d.bigramLogProbOrNaN(Dictionary.BOS_ID, the)).isNotNaN()
 
         // Every word id reconstructs to a key found at its own terminal node.
         for (id in Dictionary.FIRST_WORD_ID until d.wordCount) {

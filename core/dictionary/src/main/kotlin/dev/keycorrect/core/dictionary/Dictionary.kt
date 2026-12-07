@@ -4,9 +4,6 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.CRC32
 
-/** A `(word id, natural-log probability)` pair returned by successor queries. */
-data class Successor(val id: Int, val logProb: Float)
-
 /**
  * Read-only view over a compiled KCD1 dictionary (see FORMAT.md).
  *
@@ -244,24 +241,6 @@ private constructor(
         )
     }
 
-    /** Word id of the most probable surface form at [node], or -1 if not terminal. */
-    internal fun firstWordIdAt(node: Int): Int {
-        val v = terminalValue(node)
-        return when {
-            v < 0 -> -1
-            v and Fmt.MULTI_FLAG != 0 ->
-                if (multiCount(v) == 0) -1
-                else checkedWordId(Fmt.u24(buf, multiOff + (v and Fmt.MULTI_OFFSET_MASK) + 1))
-            else -> checkedWordId(v)
-        }
-    }
-
-    /** All word ids at [node] (allocates; use the count/at pair in hot paths). */
-    fun wordIdsAt(node: Int): IntArray {
-        val n = wordIdCountAt(node)
-        return IntArray(n) { wordIdAt(node, it) }
-    }
-
     /**
      * Upper bound on [logProb] over every word whose key has the prefix of [node] (exact: it is the
      * maximum quantized value in the subtree, decoded identically to [logProb]).
@@ -352,7 +331,8 @@ private constructor(
     /** Word ids of all surface forms of [lowercaseKey] (empty if absent). */
     fun idsForKey(lowercaseKey: String): IntArray {
         val node = findNode(lowercaseKey)
-        return if (node < 0) IntArray(0) else wordIdsAt(node)
+        if (node < 0) return IntArray(0)
+        return IntArray(wordIdCountAt(node)) { wordIdAt(node, it) }
     }
 
     /**
@@ -442,22 +422,10 @@ private constructor(
     internal val trigramTable: NgramTable
         get() = trigrams
 
-    /** `ln P(w2 | w1)` or null when the bigram is not stored (caller backs off). */
-    fun bigramLogProb(w1: Int, w2: Int): Float? {
-        val v = bigramLogProbOrNaN(w1, w2)
-        return if (v.isNaN()) null else v
-    }
-
-    /** Allocation-free [bigramLogProb]: NaN when absent. */
+    /** `ln P(w2 | w1)`, or NaN when the bigram is not stored (the caller backs off). */
     fun bigramLogProbOrNaN(w1: Int, w2: Int): Float = logProbInBigramList(bigramList(w1), w2)
 
-    /** `ln P(w3 | w1, w2)` or null when the trigram is not stored. */
-    fun trigramLogProb(w1: Int, w2: Int, w3: Int): Float? {
-        val v = trigramLogProbOrNaN(w1, w2, w3)
-        return if (v.isNaN()) null else v
-    }
-
-    /** Allocation-free [trigramLogProb]: NaN when absent. */
+    /** `ln P(w3 | w1, w2)`, or NaN when the trigram is not stored. */
     fun trigramLogProbOrNaN(w1: Int, w2: Int, w3: Int): Float =
         logProbInTrigramList(trigramList(w1, w2), w3)
 
@@ -517,24 +485,6 @@ private constructor(
         val list = trigramList(w1, w2)
         if (cap <= 0 || list < 0) return 0
         return trigrams.top(list, cap, outIds, outLogProbs)
-    }
-
-    /** Up to [k] most probable bigram successors of [w1] (allocates). */
-    fun topSuccessors(w1: Int, k: Int): List<Successor> {
-        if (k <= 0) return emptyList()
-        val ids = IntArray(k)
-        val lps = FloatArray(k)
-        val n = topSuccessors(w1, k, ids, lps)
-        return List(n) { Successor(ids[it], lps[it]) }
-    }
-
-    /** Up to [k] most probable trigram successors of ([w1], [w2]) (allocates). */
-    fun topSuccessors(w1: Int, w2: Int, k: Int): List<Successor> {
-        if (k <= 0) return emptyList()
-        val ids = IntArray(k)
-        val lps = FloatArray(k)
-        val n = topSuccessors(w1, w2, k, ids, lps)
-        return List(n) { Successor(ids[it], lps[it]) }
     }
 
     override fun toString(): String =

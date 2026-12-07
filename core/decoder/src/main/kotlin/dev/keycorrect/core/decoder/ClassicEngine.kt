@@ -94,7 +94,7 @@ class ClassicEngine(
     swipeEncoder: () -> SwipeEncoder? = { null },
 ) : PredictiveEngine, GestureEngine {
     /** The autocorrect policy; adjust [AutocorrectPolicy.threshold] to tune aggressiveness. */
-    val autocorrectPolicy = AutocorrectPolicy(config.autocorrect)
+    val autocorrectPolicy = AutocorrectPolicy(config.autocorrect, config.split)
 
     override val info =
         EngineInfo(
@@ -147,7 +147,11 @@ class ClassicEngine(
 
     // Per-decode personalization state (set under the predictRanked lock).
     private var pers: Personalization = Personalization.None
-    private var active = false
+
+    /** Whether anything is learned; only used to skip work, never to gate a result. */
+    private val active: Boolean
+        get() = pers !== Personalization.None
+
     private var bucket = ""
     private var gateDelta = 0f
 
@@ -237,9 +241,8 @@ class ClassicEngine(
         val ranked =
             if (count > 0) {
                 pers = personalization()
-                active = pers !== Personalization.None
                 lm.bindPersonalization(pers, config.user)
-                rescorer.rescore(count, request, pers.takeIf { active }, stale, scores)
+                rescorer.rescore(count, request, pers, stale, scores)
             } else {
                 null
             }
@@ -383,7 +386,7 @@ class ClassicEngine(
     /** Preferred surface for [form] after the literal's casing, see class docs. */
     private fun shaped(form: String, literal: String): String {
         val cased = Casing.apply(form, literal)
-        if (!active || literal.any { it.isUpperCase() }) return cased
+        if (literal.any { it.isUpperCase() }) return cased
         return pers.preferredCasing(Text.key(form)) ?: cased
     }
 
@@ -399,8 +402,7 @@ class ClassicEngine(
     ): RankedPrediction {
         if (stale()) return RankedPrediction.Empty
         pers = personalization()
-        active = pers !== Personalization.None
-        gateDelta = if (active) pers.phraseGateDelta else 0f
+        gateDelta = pers.phraseGateDelta
         lm.bindPersonalization(pers, config.user)
         bucket =
             if (active) {
@@ -494,32 +496,32 @@ class ClassicEngine(
         collectUserCandidates(text, key, right, ranked)
         if (stale()) return RankedPrediction.Empty
         ranked.sortWith(RANK_ORDER)
-        if (active) {
-            for (i in ranked.indices) ranked[i].rank = i
-            literal = literal.withScore(literal.score + rankerScore(literal, literalIsUser))
-            for (i in ranked.indices) {
-                val c = ranked[i]
-                ranked[i] =
-                    c.withScore(
-                        c.score + rankerScore(c, c.source == CandidateSource.UserDictionary)
-                    )
-            }
-            ranked.sortWith(RANK_ORDER)
-        }
-        if (request.lmBonus.isNotEmpty()) {
-            literal =
-                if (
-                    (literalNode >= 0 || literalIsUser) && !config.autocorrect.lmReplacesRealWords
-                ) {
+        if (active) for (i in ranked.indices) ranked[i].rank = i
+        val bonus = request.lmBonus
+        if (active || bonus.isNotEmpty()) {
+            // The learned ranker score and the reranker bonus join the breakdown: one sum, one
+            // sort.
+            val keepsRealWord =
+                (literalNode >= 0 || literalIsUser) && !config.autocorrect.lmReplacesRealWords
+            val literalBonus =
+                if (bonus.isNotEmpty() && keepsRealWord) {
                     // A real word keeps at least the best candidate's bonus: the model may reorder
                     // the suggestions but never talk the autocorrect out of a correct spelling.
-                    val best = maxFinite(request.lmBonus.values)
-                    val own = request.lmBonus[text]?.takeIf { it.isFinite() } ?: 0f
-                    literal.withScore(literal.score + maxOf(own, best))
-                } else {
-                    literal.withBonus(request.lmBonus)
-                }
-            applyBonus(ranked, request.lmBonus)
+                    maxOf(bonus.bonusFor(text), maxFinite(bonus.values))
+                } else bonus.bonusFor(text)
+            literal =
+                literal.adjusted(
+                    scoring,
+                    if (active) rankerScore(literal, literalIsUser) else 0f,
+                    literalBonus,
+                )
+            for (i in ranked.indices) {
+                val c = ranked[i]
+                val learned =
+                    if (active) rankerScore(c, c.source == CandidateSource.UserDictionary) else 0f
+                ranked[i] = c.adjusted(scoring, learned, bonus.bonusFor(c.text))
+            }
+            ranked.sortWith(RANK_ORDER)
         }
         if (literalNode < 0 && !literalIsUser) addContraction(key, text, literal, ranked)
         // No search at all where candidates and the strip are suppressed (email, URL fields).
@@ -558,28 +560,16 @@ class ClassicEngine(
                         literalIsDictionaryWord = literalNode >= 0,
                         literalIsUserWord = literalIsUser,
                         candidates = ranked.filter { it.text != text && !it.isSplit },
+                        split = split,
                         field = field,
                         allowed = request.autocorrectAllowed,
                         sentenceInitial = sentenceInitial,
-                        thresholdDelta = if (active) pers.autocorrectThresholdDelta else 0f,
-                        isSuppressed = { active && pers.isSuppressed(text, it) },
+                        thresholdDelta = pers.autocorrectThresholdDelta,
+                        isSuppressed = { pers.isSuppressed(text, it) },
                     ),
                     random ?: wordRandom(text, request.context.before),
                 )
             }
-        val autocorrect =
-            if (pronoun != null) {
-                decision.chosen
-            } else {
-                when (
-                    splitVerdict(split, decision, literal, ranked, text, sentenceInitial, request)
-                ) {
-                    SplitVerdict.Apply -> split
-                    SplitVerdict.KeepTyped -> null
-                    SplitVerdict.None -> decision.chosen
-                }
-            }
-        val runnerUp = if (autocorrect === decision.chosen) decision.runnerUp else null
 
         var phrase: Candidate? = null
         if (request.maxPhraseWords >= 2 && !autocorrectPolicy.blocksField(field)) {
@@ -594,7 +584,7 @@ class ClassicEngine(
                     )
             }
         }
-        return RankedPrediction(literal, out, autocorrect, phrase, runnerUp)
+        return RankedPrediction(literal, out, decision.chosen, phrase, decision.runnerUp)
     }
 
     /** True if the unknown [key] is an apostrophe-less contraction ("dont"): never split. */
@@ -631,7 +621,7 @@ class ClassicEngine(
     ): RankedCandidate? {
         val found =
             if (config.split.enabled && splits.applies(key)) {
-                splits.best(key) { active && pers.isBlocked(it) }
+                splits.best(key) { pers.isBlocked(it) }
             } else null
         return found?.let { splitFrom(it, literal, right, spatial) }
     }
@@ -660,75 +650,9 @@ class ClassicEngine(
             .also { it.rank = -1 }
     }
 
-    /**
-     * What the split does to the autocorrect when [SplitConfig.autocorrect] is on and the policy
-     * allows it: [SplitVerdict.Apply] if it beats the literal, the regular autocorrect and the best
-     * other complete word by [SplitConfig.autocorrectMargin]; [SplitVerdict.KeepTyped] if it comes
-     * within [SplitConfig.vetoMargin] of the regular autocorrect (two readings too close to call,
-     * so the typed text stays); otherwise [SplitVerdict.None].
-     */
-    @Suppress("LongParameterList") // One decision's inputs.
-    private fun splitVerdict(
-        split: RankedCandidate?,
-        decision: AutocorrectDecision,
-        literal: RankedCandidate,
-        ranked: List<RankedCandidate>,
-        text: String,
-        sentenceInitial: Boolean,
-        request: PredictRequest,
-    ): SplitVerdict {
-        if (split == null || !config.split.autocorrect) return SplitVerdict.None
-        val input =
-            AutocorrectInput(
-                literal = text,
-                literalScore = literal.score,
-                literalIsDictionaryWord = false,
-                literalIsUserWord = false,
-                candidates = emptyList(),
-                field = request.context.field,
-                allowed = request.autocorrectAllowed,
-                sentenceInitial = sentenceInitial,
-            )
-        val allowed =
-            autocorrectPolicy.allowsSplit(input) && !(active && pers.isSuppressed(text, split.text))
-        val bestWord = ranked.firstOrNull { !it.isSplit && it.breakdown.completionChars == 0 }
-        val rival =
-            maxOf(
-                literal.score,
-                decision.chosen?.score ?: literal.score,
-                bestWord?.score ?: literal.score,
-            )
-        val chosen = decision.chosen
-        return when {
-            !allowed -> SplitVerdict.None
-            split.score - rival >= config.split.autocorrectMargin -> SplitVerdict.Apply
-            config.split.veto &&
-                chosen != null &&
-                split.score >= chosen.score - config.split.vetoMargin -> SplitVerdict.KeepTyped
-            else -> SplitVerdict.None
-        }
-    }
-
-    private enum class SplitVerdict {
-        Apply,
-        KeepTyped,
-        None,
-    }
-
-    /** [c] with the [bonus] for its text (if any) added to its score; [c] itself when none. */
-    private fun RankedCandidate.withBonus(bonus: Map<String, Float>): RankedCandidate {
-        val b = bonus[text] ?: return this
-        return if (b.isFinite()) withScore(score + b) else this
-    }
-
-    /**
-     * Adds the [PredictRequest.lmBonus] of each candidate's text to its score and re-sorts [list].
-     * Only called for a non-empty bonus map, so the plain decode never gets here.
-     */
-    private fun applyBonus(list: MutableList<RankedCandidate>, bonus: Map<String, Float>) {
-        for (i in list.indices) list[i] = list[i].withBonus(bonus)
-        list.sortWith(RANK_ORDER)
-    }
+    /** The finite [PredictRequest.lmBonus] of [text], else 0. */
+    private fun Map<String, Float>.bonusFor(text: String): Float =
+        this[text]?.takeIf { it.isFinite() } ?: 0f
 
     private fun literalBreakdown(spatial: Float, lmValue: Float, rightLm: Float) =
         ScoreBreakdown(spatial, lmValue, rightLm, 0f, 0, 0, CandidateSource.Literal)
@@ -757,7 +681,7 @@ class ClassicEngine(
                 val id = dictionary.wordIdAt(node, j)
                 if (dictionary.flags(id) and EXCLUDED_FLAGS != 0) continue
                 val word = dictionary.word(id)
-                if (active && pers.isBlocked(word)) continue
+                if (pers.isBlocked(word)) continue
                 val base = lm.baseLogProb(id)
                 val v = lm.blend(base, word)
                 if (v > bestLm) {
@@ -780,7 +704,7 @@ class ClassicEngine(
                     completionChars = search.resultExtra[k],
                     source = CandidateSource.Dictionary,
                     userLm = bestLm - bestBase,
-                    correctionBias = if (active) bias(literal, surface) else 0f,
+                    correctionBias = bias(literal, surface),
                 )
             out.add(
                 RankedCandidate(
@@ -807,7 +731,7 @@ class ClassicEngine(
             if (lexicon.isInDictionary(u)) continue
             val userKey = lexicon.key(u)
             if (userKey == literalKey || !aligner.align(scorer, userKey, budget)) continue
-            if (active && pers.isBlocked(lexicon.surface(u))) continue
+            if (pers.isBlocked(lexicon.surface(u))) continue
             val userLm = lm.blend(config.user.wordLogProb, lexicon.surface(u))
             val surface = Casing.apply(lexicon.surface(u), literal)
             val breakdown =
@@ -820,7 +744,7 @@ class ClassicEngine(
                     completionChars = aligner.resultExtra,
                     source = CandidateSource.UserDictionary,
                     userLm = userLm - config.user.wordLogProb,
-                    correctionBias = if (active) bias(literal, surface) else 0f,
+                    correctionBias = bias(literal, surface),
                 )
             out.add(
                 RankedCandidate(
@@ -836,10 +760,10 @@ class ClassicEngine(
 
     /**
      * Puts the contraction for an apostrophe-less, unknown [key] ("dont" -> "don't", "im" -> "I'm")
-     * first in [ranked], scored clear of the literal and the previous best so that the autocorrect
-     * policy's margins hold whatever the spatial sigma. The policy still decides whether it is
-     * applied (field, `autocorrectAllowed`, casing and edit rules). Real words that happen to equal
-     * the stripped form ("cant", "wont") never get here: their literal is a dictionary word.
+     * first in [ranked], [RankedCandidate.forced] so that the autocorrect policy skips its score
+     * margins (whatever the spatial sigma). The policy still decides whether it is applied (field,
+     * `autocorrectAllowed`, casing and edit rules). Real words that happen to equal the stripped
+     * form ("cant", "wont") never get here: their literal is a dictionary word.
      */
     private fun addContraction(
         key: String,
@@ -849,7 +773,7 @@ class ClassicEngine(
     ) {
         if (!config.autocorrect.contractions || key.any { Text.isApostrophe(it) }) return
         val entry = contractions.lookup(key) ?: return
-        if (active && pers.isBlocked(entry.surface)) return
+        if (pers.isBlocked(entry.surface)) return
         val existing = ranked.indexOfFirst { it.wordId == entry.id }
         val base = if (existing >= 0) ranked[existing].breakdown else null
         val breakdown =
@@ -860,20 +784,15 @@ class ClassicEngine(
                     source = CandidateSource.Dictionary,
                 )
         if (existing >= 0) ranked.removeAt(existing)
-        val policy = config.autocorrect
-        val score =
-            maxOf(literal.score, ranked.firstOrNull()?.score ?: literal.score) +
-                autocorrectPolicy.threshold +
-                policy.runnerUpMargin +
-                1f
         ranked.add(
             0,
             RankedCandidate(
                 Casing.apply(entry.surface, text),
-                score,
+                liftedScore(literal, ranked.firstOrNull()),
                 breakdown,
                 entry.id,
                 entry.surface,
+                forced = true,
             ),
         )
     }
@@ -892,15 +811,19 @@ class ClassicEngine(
         val fixed = "I" + key.substring(1)
         val id = dictionary.wordId(fixed)
         if (id < 0 || fixed == text) return null
-        if (active && (pers.isBlocked(fixed) || pers.isSuppressed(text, fixed))) return null
-        val score = maxOf(literal.score, best?.score ?: literal.score) + 1f
+        if (pers.isBlocked(fixed) || pers.isSuppressed(text, fixed)) return null
         return RankedCandidate(
             fixed,
-            score,
+            liftedScore(literal, best),
             literal.breakdown.copy(source = CandidateSource.Dictionary),
             id,
+            forced = true,
         )
     }
+
+    /** A forced fix is listed above the literal and the best candidate [best]. */
+    private fun liftedScore(literal: RankedCandidate, best: RankedCandidate?): Float =
+        maxOf(literal.score, best?.score ?: literal.score) + 1f
 
     // ------------------------------------------------------------------ next word
 
@@ -915,7 +838,7 @@ class ClassicEngine(
         val out = ArrayList<RankedCandidate>(count)
         for (j in 0 until count) {
             var word = dictionary.word(nextIds[j])
-            if (active) pers.preferredCasing(Text.key(word))?.let { word = it }
+            pers.preferredCasing(Text.key(word))?.let { word = it }
             if (sentenceStart && word == word.lowercase()) word = Text.capitalizeFirst(word)
             if (!seen.add(word.lowercase())) continue
             val lp = nextLogProbs[j]
@@ -939,7 +862,11 @@ class ClassicEngine(
                     .also { it.rank = out.size }
             )
         }
-        if (request.lmBonus.isNotEmpty()) applyBonus(out, request.lmBonus)
+        if (request.lmBonus.isNotEmpty()) {
+            for (i in out.indices) out[i] =
+                out[i].withScore(out[i].score + request.lmBonus.bonusFor(out[i].text))
+            out.sortWith(RANK_ORDER)
+        }
         var phrase: Candidate? = null
         if (request.maxPhraseWords >= 2 && !atDocumentStart && out.isNotEmpty()) {
             val first = out[0]

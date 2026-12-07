@@ -28,28 +28,37 @@ internal class GestureRescorer(
     private val lexicon: UserLexicon,
     private val decoder: GestureDecoder,
 ) {
-    private var pers: Personalization? = null
+    private var pers: Personalization = Personalization.None
     private var bestLm = Float.NEGATIVE_INFINITY
     private var neural: FloatArray? = null
+    private var weights = Weights(0f, 0f, 0f)
 
     /** When set, [rescore] adds every candidate's score parts here (for tuning, tools/eval). */
     var trace: ((GestureFusionFeatures) -> Unit)? = null
 
     /**
      * Scores the first [count] shortlist entries of [decoder] and returns them best first, or null
-     * when [stale] fires. [personalization] is null when the user has none. With [neuralScores]
-     * (the encoder's log-likelihood of each entry) the score is the fused one of
+     * when [stale] fires. [personalization] is [Personalization.None] when the user has none. With
+     * [neuralScores] (the encoder's log-likelihood of each entry) the score is the fused one of
      * [dev.keycorrect.core.decoder.NeuralSwipeConfig]; without, SHARK²'s own.
      */
     fun rescore(
         count: Int,
         request: GestureRequest,
-        personalization: Personalization?,
+        personalization: Personalization,
         stale: () -> Boolean,
         neuralScores: FloatArray? = null,
     ): List<Candidate>? {
         pers = personalization
         neural = neuralScores
+        weights =
+            if (neuralScores == null) Weights(0f, config.gesture.lmWeight, 0f)
+            else
+                Weights(
+                    config.neural.neuralWeight,
+                    config.neural.lmWeight,
+                    config.neural.lengthBonus,
+                )
         lm.setContext(request.context.before)
         val right = lm.parseRightContext(request.context.after)
         val out = ArrayList<Candidate>(count)
@@ -72,10 +81,10 @@ internal class GestureRescorer(
             id >= 0 -> {
                 // Dictionary casing (lowercase, "I", "Monday", ...) unless the user prefers one.
                 val form = dictionary.word(id)
-                surface = pers?.preferredCasing(Text.key(form)) ?: form
+                surface = pers.preferredCasing(Text.key(form)) ?: form
             }
             user >= 0 && ids.isEmpty() -> {
-                surface = lexicon.surface(user).takeUnless { pers?.isBlocked(it) == true }
+                surface = lexicon.surface(user).takeUnless { pers.isBlocked(it) }
                 source = CandidateSource.UserDictionary
                 bestLm = lm.blend(config.user.wordLogProb, lexicon.surface(user))
             }
@@ -86,16 +95,13 @@ internal class GestureRescorer(
             val rightLm = if (right >= 0) lm.rightLogProb(id, right) else 0f
             val lmTerm = bestLm + gc.rightContextWeight * rightLm
             val n = neural
+            // One formula, two presets: SHARK²'s own (no encoder) has no neural or length term.
+            val w = weights
             val score =
-                if (n == null) {
-                    decoder.channel[i] + gc.lmWeight * lmTerm
-                } else {
-                    val nc = config.neural
-                    maxOf(decoder.channel[i], -gc.maxChannelCost) +
-                        nc.neuralWeight * n[i] +
-                        nc.lmWeight * lmTerm +
-                        nc.lengthBonus * letters(it)
-                }
+                maxOf(decoder.channel[i], -gc.maxChannelCost) +
+                    w.neural * (n?.get(i) ?: 0f) +
+                    w.lm * lmTerm +
+                    w.length * letters(it)
             trace?.invoke(
                 GestureFusionFeatures(it, decoder.channel[i], n?.get(i) ?: Float.NaN, lmTerm)
             )
@@ -110,7 +116,7 @@ internal class GestureRescorer(
         for (id in ids) {
             val excluded = dictionary.flags(id) and EXCLUDED_FLAGS != 0
             val word = dictionary.word(id)
-            if (!excluded && pers?.isBlocked(word) != true) {
+            if (!excluded && !pers.isBlocked(word)) {
                 val v = lm.blend(lm.baseLogProb(id), word)
                 if (v > bestLm) {
                     bestLm = v
@@ -126,6 +132,9 @@ internal class GestureRescorer(
         for (c in s) if (c.isLetter()) n++
         return n
     }
+
+    /** Weights of the swipe score: neural log-likelihood, language model term, letters. */
+    private class Weights(val neural: Float, val lm: Float, val length: Float)
 
     private companion object {
         const val EXCLUDED_FLAGS = WordFlags.POSSIBLY_OFFENSIVE or WordFlags.NOT_A_WORD
