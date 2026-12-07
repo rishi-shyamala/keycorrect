@@ -1,6 +1,7 @@
 package dev.keycorrect.core.data
 
 import androidx.sqlite.db.SupportSQLiteDatabase
+import dev.keycorrect.core.learning.model.LearningJson
 
 /** Tables that stores can observe through [KeyCorrectDatabase] invalidation. */
 enum class DbTable(internal val sqlName: String) {
@@ -13,7 +14,7 @@ class Migration(val from: Int, val to: Int, val migrate: (SupportSQLiteDatabase)
 
 internal object Schema {
     /** Current schema version. Bump together with a new entry in [MIGRATIONS]. */
-    const val VERSION = 6
+    const val VERSION = 7
 
     /** Ordered migrations. The database is created at v1 and migrated up, so there is one path. */
     val MIGRATIONS: List<Migration> =
@@ -23,6 +24,7 @@ internal object Schema {
             Migration(3, 4, ::migrateV3ToV4),
             Migration(4, 5, ::migrateV4ToV5),
             Migration(5, 6, ::migrateV5ToV6),
+            Migration(6, 7, ::migrateV6ToV7),
         )
 
     /** The frozen v1 DDL. Never edit; add a [Migration] instead. */
@@ -111,9 +113,30 @@ internal object Schema {
         )
     }
 
-    /** Every learning table in the current schema (v2 tables plus later additions). */
-    val LEARNING_TABLES: List<String>
-        get() = LEARNING_V2_TABLES + "learning_keeps" + "learning_tune"
+    /**
+     * v7: the learning state is one serialized row (`learning_state`, [LearningJson]); the journal
+     * keeps its table, its payload is now the JSON of a `LearningUpdate`. The old per-list tables
+     * are read once ([LegacyLearningReader]), written as the blob and dropped. The old text journal
+     * is dropped without a reader (decision N-29).
+     */
+    fun migrateV6ToV7(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE learning_state (id INTEGER PRIMARY KEY CHECK (id = 0), " +
+                "payload BLOB NOT NULL)"
+        )
+        LegacyLearningReader.readState(db)?.let { state ->
+            val st = db.compileStatement("INSERT INTO learning_state (id, payload) VALUES (0, ?)")
+            st.use {
+                it.bindBlob(1, LearningJson.encodeState(state))
+                it.executeInsert()
+            }
+        }
+        LEGACY_LEARNING_TABLES.forEach { db.execSQL("DROP TABLE $it") }
+        db.execSQL("DELETE FROM learning_journal")
+    }
+
+    /** Every learning table in the current schema. */
+    val LEARNING_TABLES: List<String> = listOf("learning_state", "learning_journal")
 
     /** Names of the tables created by [migrateV1ToV2], row tables first. */
     val LEARNING_V2_TABLES: List<String> =
@@ -135,6 +158,10 @@ internal object Schema {
             "learning_journal",
             "learning_meta",
         )
+
+    /** The v2-v6 state tables that [migrateV6ToV7] replaces with `learning_state`. */
+    val LEGACY_LEARNING_TABLES: List<String> =
+        LEARNING_V2_TABLES.filter { it != "learning_journal" } + "learning_keeps" + "learning_tune"
 
     private val LEARNING_V2_DDL: List<String> =
         listOf(

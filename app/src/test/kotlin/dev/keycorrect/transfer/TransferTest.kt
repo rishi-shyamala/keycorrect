@@ -370,7 +370,8 @@ class TransferTest {
             TransferService(repo, stores, host, stores, { profile }, "0.5.0", { NOW }, history)
 
         suspend fun start() {
-            if (initial != PersistedLearning()) learningStore.save(initial)
+            if (initial != PersistedLearning())
+                learningStore.commit(initial, emptyList(), Long.MIN_VALUE)
             host.start(MutableStateFlow(KeyboardSettings()))
             scope.testScheduler.advanceUntilIdle()
             host.awaitIdle()

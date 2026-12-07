@@ -66,18 +66,20 @@ class SchemaTest {
     }
 
     @Test
-    fun everyPersistedLearningListHasATable() {
+    fun theLegacyReaderCoversEveryStateListTable() {
         val lists =
             dev.keycorrect.core.learning.model.PersistedLearning::class.java.declaredFields.count {
                 List::class.java.isAssignableFrom(it.type)
             }
-        // Row tables + journal + meta.
-        assertThat(Schema.LEARNING_TABLES).hasSize(lists + 2)
+        // One table per list, plus meta; the state itself is one row from v7 on.
+        assertThat(Schema.LEGACY_LEARNING_TABLES).hasSize(lists + 1)
+        assertThat(Schema.LEARNING_TABLES).containsExactly("learning_state", "learning_journal")
     }
 
     @Test
-    fun versionIsSix() {
-        assertThat(Schema.VERSION).isEqualTo(6)
+    fun versionIsSeven() {
+        assertThat(Schema.VERSION).isEqualTo(7)
+        assertThat(Schema.plan(Schema.MIGRATIONS, 6, 7)).hasSize(1)
         assertThat(Schema.plan(Schema.MIGRATIONS, 5, 6)).hasSize(1)
         assertThat(Schema.plan(Schema.MIGRATIONS, 1, 2)).hasSize(1)
         assertThat(Schema.plan(Schema.MIGRATIONS, 3, 4)).hasSize(1)
@@ -144,6 +146,42 @@ class SchemaTest {
 
         assertThat(statements).hasSize(1)
         assertThat(statements[0]).startsWith("CREATE TABLE learning_tune ")
-        assertThat(Schema.LEARNING_TABLES).contains("learning_tune")
+    }
+
+    @Test
+    fun v6ToV7MigrationMakesTheStateTableAndDropsTheOldOnes() {
+        val statements = ArrayList<String>()
+        // A cursor with no rows: the legacy reader finds no saved state and writes no blob.
+        val emptyCursor =
+            java.lang.reflect.Proxy.newProxyInstance(
+                javaClass.classLoader,
+                arrayOf(android.database.Cursor::class.java),
+            ) { _, method, _ ->
+                when (method.returnType) {
+                    Boolean::class.javaPrimitiveType -> false
+                    Int::class.javaPrimitiveType -> 0
+                    else -> null
+                }
+            }
+        val db =
+            java.lang.reflect.Proxy.newProxyInstance(
+                javaClass.classLoader,
+                arrayOf(androidx.sqlite.db.SupportSQLiteDatabase::class.java),
+            ) { _, method, args ->
+                if (method.name == "execSQL") statements += args[0] as String
+                if (method.name == "query") emptyCursor else null
+            } as androidx.sqlite.db.SupportSQLiteDatabase
+
+        Schema.migrate(db, Schema.MIGRATIONS, 6, 7)
+
+        assertThat(statements.first()).startsWith("CREATE TABLE learning_state ")
+        assertThat(
+                statements
+                    .filter { it.startsWith("DROP TABLE ") }
+                    .map { it.substringAfter("TABLE ") }
+            )
+            .containsExactlyElementsIn(Schema.LEGACY_LEARNING_TABLES)
+        assertThat(statements.last()).isEqualTo("DELETE FROM learning_journal")
+        assertThat(Schema.LEGACY_LEARNING_TABLES).doesNotContain("learning_journal")
     }
 }

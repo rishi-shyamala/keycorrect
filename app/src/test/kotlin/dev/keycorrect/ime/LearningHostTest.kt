@@ -55,11 +55,6 @@ class LearningHostTest {
             return inner.load()
         }
 
-        override suspend fun save(state: PersistedLearning) {
-            saves++
-            inner.save(state)
-        }
-
         override suspend fun commit(
             state: PersistedLearning,
             entries: List<dev.keycorrect.core.learning.model.JournalEntry>,
@@ -743,7 +738,11 @@ class LearningHostTest {
     @Test
     fun aNewerSavedFormatIsUnavailableNotACrash() = runTest {
         val store = FakeStore()
-        store.inner.save(PersistedLearning(formatVersion = PersistedLearning.FORMAT_VERSION + 1))
+        store.inner.commit(
+            PersistedLearning(formatVersion = PersistedLearning.FORMAT_VERSION + 1),
+            emptyList(),
+            Long.MIN_VALUE,
+        )
         val f = fixture(this, store = store)
         f.start()
         f.settle()

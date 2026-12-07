@@ -71,28 +71,36 @@ class PersistenceAndForgetTest {
                 CasingEvidence("McDonald's"),
             )
         for (u in all) {
-            val text = JournalCodec.encode(u)
-            assertThat(text).startsWith("v1\u001F")
-            assertThat(JournalCodec.decode(text)).isEqualTo(u)
+            assertThat(LearningJson.decodeUpdate(LearningJson.encodeUpdate(u))).isEqualTo(u)
         }
     }
 
     @Test
-    fun journalCodecDecodesAPreferenceRowWithoutAFieldAsText() {
-        val old = "v1\u001FP\u001Fx\u001F1\u001Ea\u001Fy\u001Fz\u001F2.0"
-        assertThat(JournalCodec.decode(old))
+    fun journalJsonDecodesAPreferenceWithoutAFieldAsText() {
+        val old =
+            """{"type":"P","typed":"x","context":["a"],"preferred":"y","other":"z","weight":2.0}"""
+        assertThat(LearningJson.decodeUpdate(old))
             .isEqualTo(Preference("x", listOf("a"), "y", "z", 2f, FieldClass.Text))
-        val unknown = old + "\u001FNotAField"
-        assertThat((JournalCodec.decode(unknown) as Preference).field).isEqualTo(FieldClass.Text)
     }
 
     @Test
-    fun journalCodecRejectsUnknownOrCorruptPayloads() {
-        assertThat(JournalCodec.decode("")).isNull()
-        assertThat(JournalCodec.decode("v2\u001FW\u001F0\u001Fa\u001F1.0")).isNull()
-        assertThat(JournalCodec.decode("v1\u001FZ\u001F1")).isNull()
-        assertThat(JournalCodec.decode("v1\u001FW\u001Fnot-a-list")).isNull()
-        assertThat(JournalCodec.decode("garbage")).isNull()
+    fun journalJsonRejectsUnknownOrCorruptPayloads() {
+        assertThat(LearningJson.decodeUpdate("")).isNull()
+        assertThat(LearningJson.decodeUpdate("""{"type":"Z"}""")).isNull()
+        assertThat(LearningJson.decodeUpdate("""{"type":"W","context":"not-a-list"}""")).isNull()
+        assertThat(LearningJson.decodeUpdate("v1|W|0|a|1.0")).isNull()
+        assertThat(LearningJson.decodeUpdate("garbage")).isNull()
+    }
+
+    @Test
+    fun theStateRoundTripsThroughJson() {
+        val m = PersonalModel(testConfig())
+        m.applyAt(0, used("a", w = 2f))
+        m.recordSentenceWord(1, "héllo \"q\"", true, 0)
+        val state = m.export()
+        assertThat(LearningJson.decodeState(LearningJson.encodeState(state))).isEqualTo(state)
+        val empty = PersistedLearning()
+        assertThat(LearningJson.decodeState(LearningJson.encodeState(empty))).isEqualTo(empty)
     }
 
     // ---- export / import ----
@@ -172,8 +180,11 @@ class PersistenceAndForgetTest {
             .containsExactly("new")
         val store = InMemoryLearningStore()
         runSuspend {
-            store.appendJournal(listOf(JournalEntry(0, used("a")), JournalEntry(50, used("b"))))
-            store.truncateJournalBefore(10)
+            store.commit(
+                PersistedLearning(),
+                listOf(JournalEntry(0, used("a")), JournalEntry(50, used("b"))),
+                10,
+            )
         }
         assertThat(runSuspend { store.journalSince(0) }.map { it.timeMillis }).containsExactly(50L)
     }

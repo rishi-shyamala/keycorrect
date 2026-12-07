@@ -82,13 +82,13 @@ class BaseTuneTest {
     }
 
     @Test
-    fun theJournalCodecRoundTripsTheTune() {
+    fun theJournalJsonRoundTripsTheTune() {
         for (u in
             listOf(
                 BaseTuneEvidence("the", "help", "hell", 0.5f),
                 BaseTuneEvidence("we%ird", "x y", null, 1f),
             )) {
-            assertThat(JournalCodec.decode(JournalCodec.encode(u))).isEqualTo(u)
+            assertThat(LearningJson.decodeUpdate(LearningJson.encodeUpdate(u))).isEqualTo(u)
         }
     }
 

@@ -30,7 +30,7 @@ class LearningPersistence(
             // rewrite only leaves the expired rows in the store until the next flush persists the
             // pruned state. Not a restore failure. Cancellation still propagates.
             try {
-                store.save(model.export())
+                store.commit(model.export(), emptyList(), Long.MIN_VALUE)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

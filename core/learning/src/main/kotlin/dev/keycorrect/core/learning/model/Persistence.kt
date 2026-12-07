@@ -1,14 +1,12 @@
 package dev.keycorrect.core.learning.model
 
-import dev.keycorrect.core.engineapi.FieldClass
 import dev.keycorrect.core.learning.LearningUpdate
-import dev.keycorrect.core.learning.TouchSample
 import kotlinx.serialization.Serializable
 
 /*
- * Persistence boundary of the personal models (docs/PLAN.md §6.4). Everything is plain rows of
- * primitives and strings so a SQLCipher/Room store maps each list to one table. The store encrypts;
- * the model never touches I/O.
+ * Persistence boundary of the personal models (docs/PLAN.md §6.4). Everything is plain serializable
+ * rows of primitives and strings: the database stores the whole [PersistedLearning] as one
+ * serialized value, the backup holds the same rows. The store encrypts; the model never touches I/O.
  */
 
 /** One n-gram: [order] 1..3, [key] = words joined by a single space (already normalised). */
@@ -166,48 +164,31 @@ data class JournalEntry(val timeMillis: Long, val update: LearningUpdate)
 
 /**
  * Where learning lives between runs. Implemented by an encrypted store in the app and by
- * [InMemoryLearningStore] in tests. Journal payloads: use [JournalCodec.encode] /
- * [JournalCodec.decode].
+ * [InMemoryLearningStore] in tests. The state and the journal payloads are serialized by
+ * [LearningJson].
  */
 interface LearningStore {
     suspend fun load(): PersistedLearning?
 
-    suspend fun save(state: PersistedLearning)
-
-    suspend fun appendJournal(entries: List<JournalEntry>)
-
     /**
      * Saves [state], appends [entries] to the journal and deletes journal entries older than
-     * [truncateBefore], ATOMICALLY where the store can (SQL: one transaction). The default does the
-     * steps in this order: state first, so a crash can leave state without its journal entries
-     * (those updates just cannot be forgotten) but never journal entries for unabsorbed updates.
+     * [truncateBefore], atomically (SQL: one transaction), so a crash never leaves state and
+     * journal out of step. Pass `Long.MIN_VALUE` to keep the whole journal.
      */
     suspend fun commit(
         state: PersistedLearning,
         entries: List<JournalEntry>,
         truncateBefore: Long,
-    ) {
-        save(state)
-        if (entries.isNotEmpty()) appendJournal(entries)
-        truncateJournalBefore(truncateBefore)
-    }
+    )
 
     /**
      * Replaces the state AND the whole journal with [state] / [journal] atomically (forget
-     * operations rewrite both, and a crash must not leave one half done). The default is
-     * non-atomic: journal first, then state.
+     * operations rewrite both, and a crash must not leave one half done).
      */
-    suspend fun replaceAll(state: PersistedLearning, journal: List<JournalEntry>) {
-        truncateJournalBefore(Long.MAX_VALUE)
-        if (journal.isNotEmpty()) appendJournal(journal)
-        save(state)
-    }
+    suspend fun replaceAll(state: PersistedLearning, journal: List<JournalEntry>)
 
     /** Entries with `timeMillis >= timeMillis`, oldest first. */
     suspend fun journalSince(timeMillis: Long): List<JournalEntry>
-
-    /** Delete entries with `timeMillis < timeMillis` (pass Long.MAX_VALUE to delete all). */
-    suspend fun truncateJournalBefore(timeMillis: Long)
 
     /** Delete everything (state and journal). */
     suspend fun clear()
@@ -221,20 +202,8 @@ class InMemoryLearningStore : LearningStore {
 
     override suspend fun load(): PersistedLearning? = state
 
-    override suspend fun save(state: PersistedLearning) {
-        this.state = state
-    }
-
-    override suspend fun appendJournal(entries: List<JournalEntry>) {
-        synchronized(journal) { journal.addAll(entries) }
-    }
-
     override suspend fun journalSince(timeMillis: Long): List<JournalEntry> =
         synchronized(journal) { journal.filter { it.timeMillis >= timeMillis } }
-
-    override suspend fun truncateJournalBefore(timeMillis: Long) {
-        synchronized(journal) { journal.removeAll { it.timeMillis < timeMillis } }
-    }
 
     override suspend fun commit(
         state: PersistedLearning,
@@ -262,196 +231,4 @@ class InMemoryLearningStore : LearningStore {
     }
 
     internal fun journalSize(): Int = synchronized(journal) { journal.size }
-}
-
-/**
- * Stable text encoding of a [LearningUpdate] for the journal store.
- *
- * Format v1: fields joined by U+001F; field 0 = `v1`, field 1 = type tag (W word-used, N new-word,
- * A add-word, R revert-kept, C correction, S suppress, B block, T touch, P preference, O outcome, F
- * phrase, K casing, U base tune). A P item's trailing field (the FieldClass name) is absent in
- * older rows and then decodes as Text. Strings are percent-escaped for `%`, U+001F and U+001E. A
- * list is one field: `count` followed by its items, all joined by U+001E. Floats use
- * [Float.toString] (exact round trip). A touch sample item is `charCode,dx,dy`. [decode] returns
- * null for unknown versions or corrupt data, so an old app never crashes on a newer journal.
- */
-object JournalCodec {
-    const val VERSION = "v1"
-    private const val FS = '\u001F'
-    private const val RS = '\u001E'
-
-    @Suppress(
-        "CyclomaticComplexMethod",
-        "LongMethod",
-    ) // One flat branch per update type, nothing nested.
-    fun encode(update: LearningUpdate): String {
-        val f = ArrayList<String>()
-        f += VERSION
-        when (update) {
-            is LearningUpdate.WordUsed -> {
-                f += "W"
-                f += list(update.context)
-                f += esc(update.word)
-                f += update.weight.toString()
-            }
-            is LearningUpdate.NewWordEvidence -> {
-                f += "N"
-                f += esc(update.word)
-                f += update.sessionId.toString()
-                f += update.weight.toString()
-            }
-            is LearningUpdate.AddUserWord -> {
-                f += "A"
-                f += esc(update.word)
-                f += update.reason.ordinal.toString()
-            }
-            is LearningUpdate.CorrectionEvidence -> {
-                f += "C"
-                f += esc(update.typed)
-                f += esc(update.target)
-                f += esc(update.contextBucket)
-                f += update.delta.toString()
-            }
-            is LearningUpdate.RevertKept -> {
-                f += "R"
-                f += esc(update.typed)
-                f += esc(update.corrected)
-            }
-            is LearningUpdate.SuppressCorrection -> {
-                f += "S"
-                f += esc(update.typed)
-                f += esc(update.target)
-            }
-            is LearningUpdate.BlockWord -> {
-                f += "B"
-                f += esc(update.word)
-            }
-            is LearningUpdate.TouchEvidence -> {
-                f += "T"
-                f += esc(update.touchKey)
-                f += listRaw(update.samples.map { "${it.char.code},${it.dx},${it.dy}" })
-            }
-            is LearningUpdate.Preference -> {
-                f += "P"
-                f += esc(update.typed)
-                f += list(update.context)
-                f += esc(update.preferred)
-                f += esc(update.other)
-                f += update.weight.toString()
-                f += update.field.name
-            }
-            is LearningUpdate.AutocorrectOutcome -> {
-                f += "O"
-                f += if (update.reverted) "1" else "0"
-            }
-            is LearningUpdate.PhraseFeedback -> {
-                f += "F"
-                f += update.offeredWords.toString()
-                f += update.acceptedWords.toString()
-            }
-            is LearningUpdate.CasingEvidence -> {
-                f += "K"
-                f += esc(update.surface)
-            }
-            is LearningUpdate.BaseTuneEvidence -> {
-                f += "U"
-                f += esc(update.prev)
-                f += esc(update.preferred)
-                f += esc(update.other.orEmpty())
-                f += update.weight.toString()
-            }
-        }
-        return f.joinToString(FS.toString())
-    }
-
-    fun decode(text: String): LearningUpdate? =
-        try {
-            val f = text.split(FS)
-            if (f.size < 2 || f[0] != VERSION) null else decodeFields(f)
-        } catch (_: RuntimeException) {
-            null
-        }
-
-    private fun decodeFields(f: List<String>): LearningUpdate? =
-        when (f[1]) {
-            "W" -> LearningUpdate.WordUsed(unlist(f[2]), unesc(f[3]), f[4].toFloat())
-            "N" -> LearningUpdate.NewWordEvidence(unesc(f[2]), f[3].toLong(), f[4].toFloat())
-            "A" ->
-                LearningUpdate.AddUserWord(
-                    unesc(f[2]),
-                    LearningUpdate.AddUserWord.Reason.entries[f[3].toInt()],
-                )
-            "C" ->
-                LearningUpdate.CorrectionEvidence(
-                    unesc(f[2]),
-                    unesc(f[3]),
-                    unesc(f[4]),
-                    f[5].toFloat(),
-                )
-            "R" -> LearningUpdate.RevertKept(unesc(f[2]), unesc(f[3]))
-            "S" -> LearningUpdate.SuppressCorrection(unesc(f[2]), unesc(f[3]))
-            "B" -> LearningUpdate.BlockWord(unesc(f[2]))
-            "T" ->
-                LearningUpdate.TouchEvidence(
-                    unesc(f[2]),
-                    unlistRaw(f[3]).map {
-                        val p = it.split(',')
-                        TouchSample(p[0].toInt().toChar(), p[1].toFloat(), p[2].toFloat())
-                    },
-                )
-            "P" ->
-                LearningUpdate.Preference(
-                    unesc(f[2]),
-                    unlist(f[3]),
-                    unesc(f[4]),
-                    unesc(f[5]),
-                    f[6].toFloat(),
-                    // Rows written before the field was journaled have no field 7.
-                    f.getOrNull(7)?.let { n -> FieldClass.entries.firstOrNull { it.name == n } }
-                        ?: FieldClass.Text,
-                )
-            "O" -> LearningUpdate.AutocorrectOutcome(f[2] == "1")
-            "F" -> LearningUpdate.PhraseFeedback(f[2].toInt(), f[3].toInt())
-            "K" -> LearningUpdate.CasingEvidence(unesc(f[2]))
-            "U" ->
-                LearningUpdate.BaseTuneEvidence(
-                    unesc(f[2]),
-                    unesc(f[3]),
-                    unesc(f[4]).ifEmpty { null },
-                    f[5].toFloat(),
-                )
-            else -> null
-        }
-
-    private fun esc(s: String): String {
-        if (s.none { it == '%' || it == FS || it == RS }) return s
-        val sb = StringBuilder(s.length + 8)
-        for (c in s) {
-            when (c) {
-                '%' -> sb.append("%25")
-                FS -> sb.append("%1F")
-                RS -> sb.append("%1E")
-                else -> sb.append(c)
-            }
-        }
-        return sb.toString()
-    }
-
-    private fun unesc(s: String): String =
-        if ('%' !in s) s
-        else s.replace("%1F", FS.toString()).replace("%1E", RS.toString()).replace("%25", "%")
-
-    private fun list(items: List<String>): String = listRaw(items.map(::esc))
-
-    private fun listRaw(items: List<String>): String =
-        (listOf(items.size.toString()) + items).joinToString(RS.toString())
-
-    private fun unlist(s: String): List<String> = unlistRaw(s).map(::unesc)
-
-    private fun unlistRaw(s: String): List<String> {
-        val parts = s.split(RS)
-        val n = parts[0].toInt()
-        require(parts.size == n + 1)
-        return parts.drop(1)
-    }
 }
