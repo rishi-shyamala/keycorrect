@@ -101,12 +101,6 @@ internal class TextContextCache(private val editor: TextEditor) {
         text.setLength(maxOf(0, text.length - n))
     }
 
-    /** Cuts the text before the cursor back to its first [length] chars. */
-    fun truncateBefore(length: Int) {
-        snapshot = null
-        text.setLength(length)
-    }
-
     fun cursorInsideWord(): Boolean = afterKnown && after.isNotEmpty() && after[0].isLetterOrDigit()
 
     /**

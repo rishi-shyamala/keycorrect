@@ -34,7 +34,6 @@ import dev.keycorrect.feature.keyboard.emoji.EmojiSearch
 import dev.keycorrect.feature.keyboard.prediction.KeyLayoutModels
 import dev.keycorrect.feature.keyboard.prediction.PredictionEnvironment
 import dev.keycorrect.feature.keyboard.prediction.PredictiveInput
-import dev.keycorrect.feature.keyboard.prediction.SelectionState
 import dev.keycorrect.feature.keyboard.prediction.StripModel
 import dev.keycorrect.feature.keyboard.prediction.StripSlot
 import dev.keycorrect.feature.keyboard.prediction.SwipeCase
@@ -130,6 +129,7 @@ class KeyboardController(
                 EmojiChoice.resolve(e, emoji.preferredVariant(e.value), settings.emojiSkinTone)
             },
             ::onSwipeCommitted,
+            { selection },
         )
 
     private val swipes =
@@ -165,7 +165,7 @@ class KeyboardController(
      * nothing.
      */
     val selectionStripVisible: Boolean by derivedStateOf {
-        !profile.sensitive && selection.known && !selection.collapsed && !editing.swipeActive
+        !profile.sensitive && selection.isRange && !editing.swipeActive
     }
 
     /**
@@ -345,7 +345,7 @@ class KeyboardController(
         this.profile = effective
         if (initialSelection.known || !sameField) selection = initialSelection
         enterAction = profile.enterAction
-        input.onStartInput(effective, settings, newField = !sameField, selectionState())
+        input.onStartInput(effective, settings, newField = !sameField)
         composingNow = input.isComposing
         if (initialSelection.known || !sameField) ownEdits.reset(initialSelection)
         fieldEmpty.refresh(newField = !sameField)
@@ -492,7 +492,7 @@ class KeyboardController(
         fieldMode = next
         val effective = effectiveProfile()
         profile = effective
-        input.onStartInput(effective, settings, newField = false, selectionState())
+        input.onStartInput(effective, settings, newField = false)
         composingNow = input.isComposing
         rebuildLayers(effective, composeOptions(effective, settings))
     }
@@ -530,16 +530,6 @@ class KeyboardController(
         updateAutoCapitalize()
     }
 
-    /** What is known of the editor's selection, for the prediction layer's delete decisions. */
-    private fun selectionState(): SelectionState {
-        val s = selection.normalised()
-        return when {
-            !s.known -> SelectionState.Unknown
-            s.collapsed -> SelectionState.Collapsed
-            else -> SelectionState.Range
-        }
-    }
-
     /**
      * The platform reported a selection change (`onUpdateSelection`): [selStart]/[selEnd] are the
      * new selection, [composingStart]/[composingEnd] the composing region (-1 when none). Updates
@@ -559,7 +549,6 @@ class KeyboardController(
         val selectionStripWas = selectionStripVisible
         selection = update.normalised()
         if (selectionStripVisible != selectionStripWas) toolsRevealed = false
-        input.noteSelection(update.collapsed.takeIf { update.known })
         val verdict = ownEdits.onUpdate(update)
         if (ownEdits.lastUpdateConfirmed) input.confirmEdits()
         // Our own edits don't change what a cursor at 0 has after it; anything else might.
