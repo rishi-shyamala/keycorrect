@@ -691,8 +691,7 @@ class ClassicEngine(
                 allowed = request.autocorrectAllowed,
                 sentenceInitial = sentenceInitial,
             )
-        val allowed =
-            autocorrectPolicy.allowsSplit(input) && !pers.isSuppressed(text, split.text)
+        val allowed = autocorrectPolicy.allowsSplit(input) && !pers.isSuppressed(text, split.text)
         val bestWord = ranked.firstOrNull { !it.isSplit && it.breakdown.completionChars == 0 }
         val rival =
             maxOf(

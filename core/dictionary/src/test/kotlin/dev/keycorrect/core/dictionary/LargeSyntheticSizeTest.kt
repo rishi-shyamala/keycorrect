@@ -49,18 +49,19 @@ class LargeSyntheticSizeTest {
         }
         repeat(20_000) {
             val b = data.bigrams[rnd.nextInt(data.bigrams.size)]
-            assertThat(dict.bigramLogProb(dict.idOfToken(b.w1), dict.idOfToken(b.w2))).isNotNull()
+            assertThat(dict.bigramLogProbOrNaN(dict.idOfToken(b.w1), dict.idOfToken(b.w2)))
+                .isNotNaN()
         }
         repeat(20_000) {
             val t = data.trigrams[rnd.nextInt(data.trigrams.size)]
             assertThat(
-                    dict.trigramLogProb(
+                    dict.trigramLogProbOrNaN(
                         dict.idOfToken(t.w1),
                         dict.idOfToken(t.w2),
                         dict.idOfToken(t.w3),
                     )
                 )
-                .isNotNull()
+                .isNotNaN()
         }
         assertThat(openMs).isLessThan(100.0)
     }

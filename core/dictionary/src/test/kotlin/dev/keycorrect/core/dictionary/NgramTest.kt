@@ -22,8 +22,8 @@ class NgramTest {
     fun everyBigramIsFoundWithinQuantizationError() {
         assertThat(bigramById).hasSize(data.bigrams.size)
         for ((k, lp) in bigramById) {
-            assertThat(dict.bigramLogProb(k.first, k.second)).isNotNull()
-            assertThat(dict.bigramLogProb(k.first, k.second)!!).isWithin(bgTol).of(lp)
+            assertThat(dict.bigramLogProbOrNaN(k.first, k.second)).isNotNaN()
+            assertThat(dict.bigramLogProbOrNaN(k.first, k.second)).isWithin(bgTol).of(lp)
             assertThat(dict.bigramLogProbOrNaN(k.first, k.second)).isWithin(bgTol).of(lp)
         }
     }
@@ -32,7 +32,7 @@ class NgramTest {
     fun everyTrigramIsFoundWithinQuantizationError() {
         assertThat(trigramById).hasSize(data.trigrams.size)
         for ((k, lp) in trigramById) {
-            assertThat(dict.trigramLogProb(k.first, k.second, k.third)!!).isWithin(tgTol).of(lp)
+            assertThat(dict.trigramLogProbOrNaN(k.first, k.second, k.third)).isWithin(tgTol).of(lp)
         }
     }
 
@@ -46,18 +46,18 @@ class NgramTest {
             val b = rnd.nextInt(n)
             val c = rnd.nextInt(n)
             if (bigramById.containsKey(a to b)) continue
-            assertThat(dict.bigramLogProb(a, b)).isNull()
+            assertThat(dict.bigramLogProbOrNaN(a, b)).isNaN()
             assertThat(dict.bigramLogProbOrNaN(a, b).isNaN()).isTrue()
             if (!trigramById.containsKey(Triple(a, b, c))) {
-                assertThat(dict.trigramLogProb(a, b, c)).isNull()
+                assertThat(dict.trigramLogProbOrNaN(a, b, c)).isNaN()
             }
             checked++
         }
         // Out-of-range ids are absent, not errors.
-        assertThat(dict.bigramLogProb(-1, 3)).isNull()
-        assertThat(dict.bigramLogProb(n + 1000, 3)).isNull()
-        assertThat(dict.trigramLogProb(n + 1000, 3, 4)).isNull()
-        assertThat(dict.trigramLogProb(2, n + 1000, 4)).isNull()
+        assertThat(dict.bigramLogProbOrNaN(-1, 3)).isNaN()
+        assertThat(dict.bigramLogProbOrNaN(n + 1000, 3)).isNaN()
+        assertThat(dict.trigramLogProbOrNaN(n + 1000, 3, 4)).isNaN()
+        assertThat(dict.trigramLogProbOrNaN(2, n + 1000, 4)).isNaN()
         // Word that is never a context
         val rare = dict.wordCount - 1
         assertThat(dict.topSuccessors(rare, 5).size).isAtMost(5)
@@ -68,15 +68,15 @@ class NgramTest {
         val orphan = trigramById.keys.filter { bigramById[it.first to it.second] == null }
         assertThat(orphan).isNotEmpty()
         for (t in orphan) {
-            assertThat(dict.bigramLogProb(t.first, t.second)).isNull()
-            assertThat(dict.trigramLogProb(t.first, t.second, t.third)).isNotNull()
+            assertThat(dict.bigramLogProbOrNaN(t.first, t.second)).isNaN()
+            assertThat(dict.trigramLogProbOrNaN(t.first, t.second, t.third)).isNotNaN()
         }
         // A bigram that exists but has no trigram list
         val noTri =
             bigramById.keys.first { p ->
                 trigramById.keys.none { it.first == p.first && it.second == p.second }
             }
-        assertThat(dict.trigramLogProb(noTri.first, noTri.second, 5)).isNull()
+        assertThat(dict.trigramLogProbOrNaN(noTri.first, noTri.second, 5)).isNaN()
         assertThat(dict.trigramList(noTri.first, noTri.second)).isEqualTo(-1)
         assertThat(dict.topSuccessors(noTri.first, noTri.second, 5)).isEmpty()
     }
@@ -170,22 +170,24 @@ class NgramTest {
         val starts = bigramById.filterKeys { it.first == Dictionary.BOS_ID }
         assertThat(starts.size).isAtLeast(100) // large enough to need skip tables
         for ((k, lp) in starts) {
-            assertThat(dict.bigramLogProb(Dictionary.BOS_ID, k.second)!!).isWithin(bgTol).of(lp)
+            assertThat(dict.bigramLogProbOrNaN(Dictionary.BOS_ID, k.second)).isWithin(bgTol).of(lp)
         }
         val top = dict.topSuccessors(Dictionary.BOS_ID, 5)
         assertThat(top).hasSize(5)
         assertThat(top).isEqualTo(bruteForceBigramTop(Dictionary.BOS_ID, 5))
         // nothing ever follows... into <s>
-        assertThat(dict.bigramLogProb(dict.wordId("the"), Dictionary.BOS_ID)).isNull()
+        assertThat(dict.bigramLogProbOrNaN(dict.wordId("the"), Dictionary.BOS_ID)).isNaN()
         // </s> as successor
         val withEos = bigramById.keys.filter { it.second == Dictionary.EOS_ID }
         assertThat(withEos).isNotEmpty()
-        assertThat(dict.bigramLogProb(withEos[0].first, Dictionary.EOS_ID)).isNotNull()
+        assertThat(dict.bigramLogProbOrNaN(withEos[0].first, Dictionary.EOS_ID)).isNotNaN()
         // sentence-start trigrams (<s> w1 w2)
         val startTri = trigramById.keys.filter { it.first == Dictionary.BOS_ID }
         assertThat(startTri).isNotEmpty()
-        assertThat(dict.trigramLogProb(startTri[0].first, startTri[0].second, startTri[0].third))
-            .isNotNull()
+        assertThat(
+                dict.trigramLogProbOrNaN(startTri[0].first, startTri[0].second, startTri[0].third)
+            )
+            .isNotNaN()
     }
 
     @Test

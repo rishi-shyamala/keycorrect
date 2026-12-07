@@ -37,8 +37,8 @@ internal class GestureRescorer(
 
     /**
      * Scores the first [count] shortlist entries of [decoder] and returns them best first, or null
-     * when [stale] fires. [personalization] is [Personalization.None] when the user has none. With [neuralScores]
-     * (the encoder's log-likelihood of each entry) the score is the fused one of
+     * when [stale] fires. [personalization] is [Personalization.None] when the user has none. With
+     * [neuralScores] (the encoder's log-likelihood of each entry) the score is the fused one of
      * [dev.keycorrect.core.decoder.NeuralSwipeConfig]; without, SHARK²'s own.
      */
     fun rescore(

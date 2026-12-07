@@ -106,7 +106,7 @@ Bigram and trigram data are *lists of successors*, addressed by ordinal:
   ordered by `(w1, w2)`. A bigram entry whose context has trigrams has bit 7 set; the trigram
   ordinal is `flaggedBefore(list) + flagged entries before it in the list`. If a trigram's (w1, w2)
   bigram is not in the input, the writer inserts a *context-only* bigram (`q = 0`) so the context is
-  addressable; reads treat `q = 0` as "absent" (`bigramLogProb` returns null, successors skip it).
+  addressable; reads treat `q = 0` as "absent" (`bigramLogProbOrNaN` returns NaN, successors skip it).
 
 INDEX holds the data offset (and, for bigrams, the cumulative flagged-entry count) of every 32nd
 list; the remaining lists are reached by skipping at most 31 headers.

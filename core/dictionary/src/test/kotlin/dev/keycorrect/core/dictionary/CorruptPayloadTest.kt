@@ -62,8 +62,7 @@ class CorruptPayloadTest {
             if (!seen.add(node)) continue
             tolerate {
                 d.isTerminal(node)
-                d.wordIdsAt(node)
-                d.firstWordIdAt(node)
+                for (i in 0 until d.wordIdCountAt(node)) d.wordIdAt(node, i)
                 d.maxLogProbInSubtree(node)
                 d.nodeChar(node)
                 val first = d.firstChild(node)
@@ -79,8 +78,8 @@ class CorruptPayloadTest {
             val a = rnd.nextInt(d.wordCount)
             val b = rnd.nextInt(d.wordCount)
             val c = rnd.nextInt(d.wordCount)
-            tolerate { d.bigramLogProb(a, b) }
-            tolerate { d.trigramLogProb(a, b, c) }
+            tolerate { d.bigramLogProbOrNaN(a, b) }
+            tolerate { d.trigramLogProbOrNaN(a, b, c) }
             tolerate { d.topSuccessors(a, 8) }
             tolerate { d.topSuccessors(a, b, 8) }
         }
@@ -168,7 +167,7 @@ class CorruptPayloadTest {
         System.arraycopy(big, 0, c, p, big.size)
         val d = open(c) ?: return
         tolerate { d.topSuccessors(Dictionary.BOS_ID, 8) }
-        tolerate { d.bigramLogProb(Dictionary.BOS_ID, 5) }
+        tolerate { d.bigramLogProbOrNaN(Dictionary.BOS_ID, 5) }
     }
 
     @Test

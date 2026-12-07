@@ -44,7 +44,7 @@ class TrieTest {
             assertThat(surfaces).containsExactlyElementsIn(expectedKeys.getValue(key))
             assertThat(ids.toList()).isInOrder()
             assertThat(dict.wordIdCountAt(dict.findNode(key))).isEqualTo(ids.size)
-            assertThat(dict.firstWordIdAt(dict.findNode(key))).isEqualTo(ids[0])
+            assertThat(dict.wordIdAt(dict.findNode(key), 0)).isEqualTo(ids[0])
         }
         // Every word id is reachable exactly once.
         val allIds = found.values.flatMap { it.toList() }
@@ -60,7 +60,6 @@ class TrieTest {
         assertThat(dict.isTerminal(dict.findNode("the"))).isTrue()
         assertThat(dict.isTerminal(dict.root)).isFalse()
         assertThat(dict.wordIdCountAt(dict.root)).isEqualTo(0)
-        assertThat(dict.firstWordIdAt(dict.root)).isEqualTo(-1)
         assertThat(dict.child(dict.root, '中')).isEqualTo(-1) // outside the alphabet
         assertThat(dict.child(dict.root, '#')).isEqualTo(-1)
         // a long key that is not a key but whose prefix is
