@@ -31,6 +31,7 @@ internal class GestureRescorer(
     private var pers: Personalization = Personalization.None
     private var bestLm = Float.NEGATIVE_INFINITY
     private var neural: FloatArray? = null
+    private var weights = Weights(0f, 0f, 0f)
 
     /** When set, [rescore] adds every candidate's score parts here (for tuning, tools/eval). */
     var trace: ((GestureFusionFeatures) -> Unit)? = null
@@ -50,6 +51,14 @@ internal class GestureRescorer(
     ): List<Candidate>? {
         pers = personalization
         neural = neuralScores
+        weights =
+            if (neuralScores == null) Weights(0f, config.gesture.lmWeight, 0f)
+            else
+                Weights(
+                    config.neural.neuralWeight,
+                    config.neural.lmWeight,
+                    config.neural.lengthBonus,
+                )
         lm.setContext(request.context.before)
         val right = lm.parseRightContext(request.context.after)
         val out = ArrayList<Candidate>(count)
@@ -86,16 +95,13 @@ internal class GestureRescorer(
             val rightLm = if (right >= 0) lm.rightLogProb(id, right) else 0f
             val lmTerm = bestLm + gc.rightContextWeight * rightLm
             val n = neural
+            // One formula, two presets: SHARK²'s own (no encoder) has no neural or length term.
+            val w = weights
             val score =
-                if (n == null) {
-                    decoder.channel[i] + gc.lmWeight * lmTerm
-                } else {
-                    val nc = config.neural
-                    maxOf(decoder.channel[i], -gc.maxChannelCost) +
-                        nc.neuralWeight * n[i] +
-                        nc.lmWeight * lmTerm +
-                        nc.lengthBonus * letters(it)
-                }
+                maxOf(decoder.channel[i], -gc.maxChannelCost) +
+                    w.neural * (n?.get(i) ?: 0f) +
+                    w.lm * lmTerm +
+                    w.length * letters(it)
             trace?.invoke(
                 GestureFusionFeatures(it, decoder.channel[i], n?.get(i) ?: Float.NaN, lmTerm)
             )
@@ -126,6 +132,9 @@ internal class GestureRescorer(
         for (c in s) if (c.isLetter()) n++
         return n
     }
+
+    /** Weights of the swipe score: neural log-likelihood, language model term, letters. */
+    private class Weights(val neural: Float, val lm: Float, val length: Float)
 
     private companion object {
         const val EXCLUDED_FLAGS = WordFlags.POSSIBLY_OFFENSIVE or WordFlags.NOT_A_WORD
