@@ -20,7 +20,9 @@ user-initiated file export.
     number-row setting).
   - `settings.json`.
   - `dictionary.json`.
-  - `learning.json`.
+  - `learning.json`: the learning model's own row types (`NgramRow`, `CorrectionRow`, ... in
+    `:core:learning`, serialized as they are; every field added later has a default so older files
+    still decode). `dictionary.json` carries the user-word and blocked-word rows the same way.
   - `touch.json`, keyed by the existing touch-statistics buckets.
 - **Encrypted variant:** a small header (magic, version, KDF parameters, salt, nonce) followed by
   the encrypted zip. The importer detects which variant it is and asks for the passphrase.

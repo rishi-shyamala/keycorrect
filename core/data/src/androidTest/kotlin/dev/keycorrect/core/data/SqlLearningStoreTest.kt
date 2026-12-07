@@ -13,6 +13,7 @@ import dev.keycorrect.core.learning.model.CandidateWordRow
 import dev.keycorrect.core.learning.model.CasingRow
 import dev.keycorrect.core.learning.model.CorrectionRow
 import dev.keycorrect.core.learning.model.JournalEntry
+import dev.keycorrect.core.learning.model.KeepRow
 import dev.keycorrect.core.learning.model.NgramRow
 import dev.keycorrect.core.learning.model.OutcomeRow
 import dev.keycorrect.core.learning.model.PendingAddRow
@@ -22,6 +23,7 @@ import dev.keycorrect.core.learning.model.SentenceRow
 import dev.keycorrect.core.learning.model.SuppressionRow
 import dev.keycorrect.core.learning.model.TouchProfileRow
 import dev.keycorrect.core.learning.model.TouchRow
+import dev.keycorrect.core.learning.model.TuneRow
 import dev.keycorrect.core.learning.model.UserWordRow
 import java.util.UUID
 import kotlin.random.Random
@@ -60,6 +62,13 @@ class SqlLearningStoreTest {
             Unit
         }
 
+    /** Journal-only writes: commits the stored state (or an empty one) with the new entries. */
+    private suspend fun SqlLearningStore.append(entries: List<JournalEntry>) =
+        commit(load() ?: PersistedLearning(), entries, Long.MIN_VALUE)
+
+    private suspend fun SqlLearningStore.truncate(before: Long) =
+        commit(load() ?: PersistedLearning(), emptyList(), before)
+
     private fun small() =
         PersistedLearning(
             activeClockMillis = 12_345,
@@ -81,7 +90,7 @@ class SqlLearningStoreTest {
         runBlocking<Unit> {
             val store = SqlLearningStore(open())
             val empty = PersistedLearning()
-            store.save(empty)
+            store.commit(empty, emptyList(), Long.MIN_VALUE)
             assertThat(store.load()).isEqualTo(empty)
         }
 
@@ -89,10 +98,10 @@ class SqlLearningStoreTest {
     fun saveReplacesPreviousState() =
         runBlocking<Unit> {
             val store = SqlLearningStore(open())
-            store.save(small())
+            store.commit(small(), emptyList(), Long.MIN_VALUE)
             val second =
                 small().copy(ngrams = listOf(NgramRow(1, "other", 1.0, 1)), sentences = emptyList())
-            store.save(second)
+            store.commit(second, emptyList(), Long.MIN_VALUE)
             assertThat(store.load()).isEqualTo(second)
         }
 
@@ -109,11 +118,11 @@ class SqlLearningStoreTest {
                     state.sentences.size +
                     state.rankerWeights.size
 
-            val saveMs = measureTimeMillis { store.save(state) }
+            val saveMs = measureTimeMillis { store.commit(state, emptyList(), Long.MIN_VALUE) }
             var loaded: PersistedLearning? = null
             val loadMs = measureTimeMillis { loaded = store.load() }
             // Second save over existing rows (DELETE + INSERT path).
-            val resaveMs = measureTimeMillis { store.save(state) }
+            val resaveMs = measureTimeMillis { store.commit(state, emptyList(), Long.MIN_VALUE) }
             Log.i(
                 "KeyCorrectPerf",
                 "learning rows=$rows save=${saveMs}ms resave=${resaveMs}ms load=${loadMs}ms",
@@ -136,7 +145,7 @@ class SqlLearningStoreTest {
         runBlocking<Unit> {
             val db = open()
             val store = SqlLearningStore(db)
-            store.save(small())
+            store.commit(small(), emptyList(), Long.MIN_VALUE)
             assertThat(store.load()!!.sentences.single().text).isEqualTo("secret sentence zebra")
             db.close()
             val bytes = String(db.file().readBytes(), Charsets.ISO_8859_1)
@@ -150,7 +159,7 @@ class SqlLearningStoreTest {
             assertThat(store2.load()).isNull()
             val rowCount =
                 opened.last().read { d ->
-                    d.query("SELECT COUNT(*) FROM learning_sentences").use {
+                    d.query("SELECT COUNT(*) FROM learning_state").use {
                         it.moveToFirst()
                         it.getInt(0)
                     }
@@ -172,21 +181,21 @@ class SqlLearningStoreTest {
                         LearningUpdate.TouchEvidence("k", listOf(TouchSample('q', 0.25f, -0.5f))),
                     ),
                 )
-            store.appendJournal(updates)
-            store.appendJournal(emptyList())
+            store.append(updates)
+            store.append(emptyList())
             assertThat(store.journalSince(Long.MIN_VALUE)).isEqualTo(updates)
             assertThat(store.journalSince(200)).isEqualTo(updates.drop(1))
             assertThat(store.journalSince(301)).isEmpty()
 
-            store.truncateJournalBefore(200)
+            store.truncate(200)
             assertThat(store.journalSince(Long.MIN_VALUE)).isEqualTo(updates.drop(1))
 
-            // save() keeps the journal; clear() wipes it.
-            store.save(small())
+            // A commit without entries keeps the journal; clear() wipes it.
+            store.commit(small(), emptyList(), Long.MIN_VALUE)
             assertThat(store.journalSince(Long.MIN_VALUE)).hasSize(3)
-            store.truncateJournalBefore(Long.MAX_VALUE)
+            store.truncate(Long.MAX_VALUE)
             assertThat(store.journalSince(Long.MIN_VALUE)).isEmpty()
-            store.appendJournal(updates)
+            store.append(updates)
             store.clear()
             assertThat(store.journalSince(Long.MIN_VALUE)).isEmpty()
         }
@@ -197,7 +206,7 @@ class SqlLearningStoreTest {
             val store = SqlLearningStore(open())
             val old = JournalEntry(100, LearningUpdate.BlockWord("old"))
             val fresh = JournalEntry(500, LearningUpdate.BlockWord("fresh"))
-            store.appendJournal(listOf(old))
+            store.append(listOf(old))
             store.commit(small(), listOf(fresh), truncateBefore = 200)
             assertThat(store.load()).isEqualTo(small())
             assertThat(store.journalSince(Long.MIN_VALUE)).containsExactly(fresh)
@@ -209,14 +218,15 @@ class SqlLearningStoreTest {
         runBlocking<Unit> {
             val store = SqlLearningStore(open())
             val kept = JournalEntry(100, LearningUpdate.BlockWord("kept"))
-            store.save(small())
-            store.appendJournal(listOf(kept))
-            // NaN binds as NULL and violates NOT NULL: the transaction must roll back as a whole.
-            val bad = small().copy(ngrams = listOf(NgramRow(1, "x", Double.NaN, 1)))
-            val fresh = JournalEntry(500, LearningUpdate.BlockWord("fresh"))
-            val failedCommit = runCatching { store.commit(bad, listOf(fresh), Long.MAX_VALUE) }
+            store.commit(small(), emptyList(), Long.MIN_VALUE)
+            store.append(listOf(kept))
+            // A NaN weight cannot be serialized: the journal entry fails after the state was
+            // written, so the transaction must roll back as a whole.
+            val bad = small().copy(ngrams = listOf(NgramRow(1, "x", 1.0, 1)))
+            val nan = JournalEntry(500, LearningUpdate.WordUsed(emptyList(), "x", Float.NaN))
+            val failedCommit = runCatching { store.commit(bad, listOf(nan), Long.MAX_VALUE) }
             assertThat(failedCommit.isFailure).isTrue()
-            val failedReplace = runCatching { store.replaceAll(bad, listOf(fresh)) }
+            val failedReplace = runCatching { store.replaceAll(bad, listOf(nan)) }
             assertThat(failedReplace.isFailure).isTrue()
             assertThat(store.load()).isEqualTo(small())
             assertThat(store.journalSince(Long.MIN_VALUE)).containsExactly(kept)
@@ -227,8 +237,8 @@ class SqlLearningStoreTest {
     fun replaceAllReplacesStateAndTheWholeJournal() =
         runBlocking<Unit> {
             val store = SqlLearningStore(open())
-            store.save(small())
-            store.appendJournal(
+            store.commit(small(), emptyList(), Long.MIN_VALUE)
+            store.append(
                 listOf(
                     JournalEntry(100, LearningUpdate.BlockWord("a")),
                     JournalEntry(200, LearningUpdate.BlockWord("b")),
@@ -254,7 +264,7 @@ class SqlLearningStoreTest {
                     UserWordRow("c", "c", 2, 3, removed = false, preExisting = true),
                     UserWordRow("d", "d", 0, 4, removed = true, preExisting = true),
                 )
-            store.save(small().copy(userWords = words))
+            store.commit(small().copy(userWords = words), emptyList(), Long.MIN_VALUE)
             assertThat(store.load()!!.userWords).isEqualTo(words)
         }
 
@@ -267,8 +277,8 @@ class SqlLearningStoreTest {
             words.add("keepme", 55)
             shortcuts.put("omw", "On my way")
             val store = SqlLearningStore(db)
-            store.save(small())
-            store.appendJournal(listOf(JournalEntry(1, LearningUpdate.BlockWord("x"))))
+            store.commit(small(), emptyList(), Long.MIN_VALUE)
+            store.append(listOf(JournalEntry(1, LearningUpdate.BlockWord("x"))))
 
             store.clear()
 
@@ -291,7 +301,7 @@ class SqlLearningStoreTest {
 
             val v2 = open()
             assertThat(v2.read { d -> tableNames(d) })
-                .containsAtLeastElementsIn(Schema.LEARNING_V2_TABLES)
+                .containsAtLeastElementsIn(Schema.LEARNING_TABLES)
             val words = SqlUserDictionaryStore(v2)
             words.load()
             assertThat(words.snapshot["legacy"]?.frequency).isEqualTo(42)
@@ -299,13 +309,80 @@ class SqlLearningStoreTest {
 
             val store = SqlLearningStore(v2)
             assertThat(store.load()).isNull()
-            store.save(small())
+            store.commit(small(), emptyList(), Long.MIN_VALUE)
             assertThat(store.load()).isEqualTo(small())
             assertThat(words.contains("legacy")).isTrue()
         }
 
     @Test
-    fun freshDatabaseHasLearningTablesAndJournalIndex() =
+    fun migrationV6ToV7MovesTheTablesIntoOneRowAndDropsTheOldJournal() =
+        runBlocking<Unit> {
+            val v6 = open(version = 6, migrations = Schema.MIGRATIONS.take(5))
+            v6.transaction { d ->
+                listOf(
+                        "INSERT INTO learning_meta VALUES ('format_version', '3')",
+                        "INSERT INTO learning_meta VALUES ('active_clock_millis', '12345')",
+                        "INSERT INTO learning_meta VALUES ('last_wall_millis', '99')",
+                        "INSERT INTO learning_meta VALUES ('ranker_updates', '7')",
+                        "INSERT INTO learning_meta VALUES ('words_learned', '41')",
+                        "INSERT INTO learning_ngrams VALUES (1, 'hello', 2.5, 10)",
+                        "INSERT INTO learning_ngrams VALUES (2, 'hello world', 0.125, 11)",
+                        "INSERT INTO learning_corrections VALUES ('teh', 'the', 'chat', 2.0, 80)",
+                        "INSERT INTO learning_tune VALUES ('i', 'am', -0.75, 12)",
+                        "INSERT INTO learning_keeps VALUES ('foo', '', 2, 5, 6)",
+                        "INSERT INTO learning_user_words VALUES ('d', 'd', 0, 4, 3)",
+                        "INSERT INTO learning_sentences VALUES (3, 'secret sentence zebra', 1000)",
+                        "INSERT INTO learning_candidate_sessions VALUES ('k', 9, 0.5)",
+                        "INSERT INTO learning_ranker_weights VALUES (-1, 0, 0.25)",
+                        "INSERT INTO learning_pending_adds VALUES ('pending', 1)",
+                        "INSERT INTO learning_journal VALUES (100, 'v1' || char(31) || 'B' || char(31) || 'x')",
+                    )
+                    .forEach(d::execSQL)
+            }
+            v6.close()
+
+            val store = SqlLearningStore(open())
+            val expected =
+                PersistedLearning(
+                    formatVersion = 3,
+                    activeClockMillis = 12_345,
+                    lastWallMillis = 99,
+                    rankerUpdates = 7,
+                    wordsLearned = 41,
+                    ngrams = small().ngrams,
+                    corrections = listOf(CorrectionRow("teh", "the", "chat", 2.0, 80)),
+                    tune = listOf(TuneRow("i", "am", -0.75, 12)),
+                    keeps = listOf(KeepRow("foo", "", 2, 5, 6)),
+                    userWords =
+                        listOf(UserWordRow("d", "d", 0, 4, removed = true, preExisting = true)),
+                    sentences = listOf(SentenceRow(3, "secret sentence zebra", 1000)),
+                    candidateSessions = listOf(CandidateSessionRow("k", 9, 0.5)),
+                    rankerWeights = listOf(RankerWeightRow(-1, 0, 0.25)),
+                    pendingAdds = listOf(PendingAddRow("pending", 1)),
+                )
+            assertThat(store.load()).isEqualTo(expected)
+            assertThat(store.journalSince(Long.MIN_VALUE)).isEmpty()
+            val tables = opened.last().read { d -> tableNames(d) }
+            assertThat(tables).containsAtLeastElementsIn(Schema.LEARNING_TABLES)
+            assertThat(tables).containsNoneIn(Schema.LEGACY_LEARNING_TABLES)
+
+            // The journal table works with the new payloads after the migration.
+            val entry = JournalEntry(200, LearningUpdate.BlockWord("y"))
+            store.commit(expected, listOf(entry), Long.MIN_VALUE)
+            assertThat(store.journalSince(Long.MIN_VALUE)).containsExactly(entry)
+        }
+
+    @Test
+    fun aStateLargerThanACursorWindowRoundTrips() =
+        runBlocking<Unit> {
+            val store = SqlLearningStore(open())
+            val state = largeState()
+            store.commit(state, emptyList(), Long.MIN_VALUE)
+            assertThat(store.load()).isEqualTo(state)
+        }
+
+    @Test
+    fun freshDatabaseHasTheStateTableAndJournalIndex() =
         runBlocking<Unit> {
             val db = open()
             val (tables, indexes) =
@@ -315,7 +392,7 @@ class SqlLearningStoreTest {
                             buildList { while (c.moveToNext()) add(c.getString(0)) }
                         }
                 }
-            assertThat(tables).containsAtLeastElementsIn(Schema.LEARNING_V2_TABLES)
+            assertThat(tables).containsAtLeastElementsIn(Schema.LEARNING_TABLES)
             assertThat(indexes).contains("learning_journal_time")
         }
 

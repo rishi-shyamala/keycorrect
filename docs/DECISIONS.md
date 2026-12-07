@@ -181,3 +181,16 @@ Source: user decision after the cleanup audit merged (#29).
 | N-27 | 2026-11-23 | Learning & privacy shows a rough readiness note for a future on-device LLM tuning: about 20,000 words learned from and 300 context corrections, i.e. explicit choices of one word over another in context (lifetime counters: exported, cleared on reset, not reduced by Forget recent learning). The thresholds are estimates, not measured. | `LearningScreen`, `PersonalModel.lifetimeCounts` |
 | N-23 | 2026-11-23 | 10a-5 stops after its replay (part 1): no swipe misdecode memory and no path calibration are built. On the dev replay the oracle path calibration gains at most +0.26 / +0.16 top-1 points (SHARK² / fusion), below the 0.3 bar of N-24, and the misdecode memory's ceiling is +0.16 points with the encoder (27 of 1,380 late-half misdecodes repeat an earlier decoded -> picked pair) against 202 correct swipes it could flip (4 fixes against 34 at risk with two repeats required). The replay stays in tools/eval for later swipe-learning ideas. | `tools/eval` `SwipeReplay.kt`; PHASE10 10a-5, docs/EVAL.md |
 | N-24 | 2026-11-23 | The swipe-learning replay treats each swipe.futo.org session as one user (sessions with >= 100 swipes), learns over the session in time order and scores its later half; tuned on dev, test reported once at the end. Path calibration is built only if the per-session oracle affine fit gains >= 0.3 points of top-1. | `tools/eval` `SwipeReplay.kt`; docs/EVAL.md |
+
+## Phase 11 simplification (2026-12-06)
+
+Source: user decision on the Phase 11 plan ([PHASE11.md](PHASE11.md)), the recommended defaults.
+
+| Id | Date | Decision | Where |
+|---|---|---|---|
+| N-28 | 2026-12-06 | Learned data has one serializable form (the `*Row` types), used by the database, the backup and the journal. The database keeps the state as one row (schema v7); migration v6 -> v7 converts the old tables once. | core/learning, core/data, core/transfer |
+| N-29 | 2026-12-06 | The v7 migration drops the old journal instead of keeping a reader for its text format: at most 24 h of "forget recent learning" history is lost once. | core/data `Schema` |
+| N-30 | 2026-12-06 | User words join the decoder's trie search. The learn eval may change; the change is kept if the learn eval is equal or better (tap and swipe evals stay byte-identical). | core/decoder |
+| N-31 | 2026-12-06 | Config switches that only ever run at their default are hard-coded, including the swipe intention gate (supersedes N-11's tunable gate) and the split autocorrect switch (N-16's behavior stays on). | core/decoder, core/learning |
+| N-32 | 2026-12-06 | Third-party plugin engines are dropped (`:sampleplugin`, approval UI, discovery); the built-in `:engine` process keeps the AIDL contract. | app, core/engine-sdk |
+| N-33 | 2026-12-06 | Finished eval experiments are removed (`SwipeReplay` despite N-23's "stays for later", the rerank arms, sweeps); git history keeps them. | tools/eval |

@@ -122,7 +122,11 @@ truncated at `touchOutlierLimit`, since the outlier filter makes learned varianc
 - **DataStore** (preferences, device-protected storage): settings only; must stay non-sensitive.
 - **SQLCipher** (`core:data`, plain `androidx.sqlite` + `sqlcipher-android`, no Room): learned data,
   user dictionary, shortcuts, clipboard rows. The 32-byte passphrase is sealed with an
-  AndroidKeyStore AES-GCM key.
+  AndroidKeyStore AES-GCM key. Learned data has one serializable form, the `*Row` classes of
+  `:core:learning` (`PersistedLearning`, `LearningUpdate`, kotlinx.serialization JSON via
+  `LearningJson`): the database keeps the whole state as one row of `learning_state` (schema v7;
+  reads are chunked because a state can exceed a cursor window), the journal keeps one JSON
+  `LearningUpdate` per row, and the backup's `LearningSection` holds the same rows.
 - **Files:** clip images (Keystore-sealed) and engine load markers under `noBackupFilesDir`;
   imported models and the memory-mapped dictionary asset (stored uncompressed in the APK) as noted.
 - Backup and device transfer are disabled (`allowBackup=false`, extraction rules); the only export

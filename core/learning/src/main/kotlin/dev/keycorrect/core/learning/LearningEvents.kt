@@ -1,6 +1,7 @@
 package dev.keycorrect.core.learning
 
 import dev.keycorrect.core.engineapi.FieldClass
+import kotlinx.serialization.Serializable
 
 /**
  * What the keyboard observed, emitted after the privacy gate (docs/PLAN.md §6.2–6.3): nothing is
@@ -43,6 +44,7 @@ enum class DeviceClass {
  * toward zero). Samples with |dx| or |dy| > 1.2 are dropped by the emitter: such a tap was a
  * different letter, not an offset. For other words the list is empty or all null.
  */
+@Serializable
 data class TouchSample(
     /** The intended key's char (lowercase): `committed[i]` for the sample at position i. */
     val char: Char,

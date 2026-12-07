@@ -1,6 +1,11 @@
 package dev.keycorrect.core.transfer
 
 import com.google.common.truth.Truth.assertThat
+import dev.keycorrect.core.learning.model.BlockRow
+import dev.keycorrect.core.learning.model.CorrectionRow
+import dev.keycorrect.core.learning.model.NgramRow
+import dev.keycorrect.core.learning.model.SentenceRow
+import dev.keycorrect.core.learning.model.UserWordRow
 import kotlin.math.pow
 import org.junit.Test
 
@@ -41,11 +46,11 @@ class MergeTest {
             Merge.dictionary(
                 DictionarySection(
                     words = listOf(DictWord("Foo", 5)),
-                    blockedWords = listOf(BlockedWord("bar", 4)),
+                    blockedWords = listOf(BlockRow("bar", 4)),
                 ),
                 DictionarySection(
                     words = listOf(DictWord("bar", 5), DictWord("ok", 5)),
-                    blockedWords = listOf(BlockedWord("FOO", 2)),
+                    blockedWords = listOf(BlockRow("FOO", 2)),
                 ),
             )
         assertThat(r.words.map { it.word }).containsExactly("ok")
@@ -56,10 +61,10 @@ class MergeTest {
     fun blockedFoldsDuplicatesOnBothSidesKeepingTheEarliestTime() {
         val r =
             Merge.blocked(
-                listOf(BlockedWord("Foo", 5), BlockedWord("foo", 3)),
-                listOf(BlockedWord("FOO", 4), BlockedWord("bar", 1)),
+                listOf(BlockRow("Foo", 5), BlockRow("foo", 3)),
+                listOf(BlockRow("FOO", 4), BlockRow("bar", 1)),
             )
-        assertThat(r).containsExactly(BlockedWord("Foo", 3), BlockedWord("bar", 1)).inOrder()
+        assertThat(r).containsExactly(BlockRow("Foo", 3), BlockRow("bar", 1)).inOrder()
     }
 
     @Test
@@ -82,8 +87,8 @@ class MergeTest {
     fun tombstonesStick() {
         val r =
             Merge.learnedWords(
-                listOf(LearnedWord("x", "x", removed = false, createdAtMillis = 5)),
-                listOf(LearnedWord("x", "x", removed = true, createdAtMillis = 3)),
+                listOf(UserWordRow("x", "x", removed = false, createdAtMillis = 5)),
+                listOf(UserWordRow("x", "x", removed = true, createdAtMillis = 3)),
             )
         assertThat(r.single().removed).isTrue()
         assertThat(r.single().createdAtMillis).isEqualTo(3)
@@ -94,14 +99,13 @@ class MergeTest {
         val a = sampleBundle().learning
         val b =
             a.copy(
-                ngrams = listOf(NgramEntry(2, "of the", 1.5, 120), NgramEntry(1, "new", 1.0, 1)),
+                ngrams = listOf(NgramRow(2, "of the", 1.5, 120), NgramRow(1, "new", 1.0, 1)),
                 rankerUpdates = 50,
                 rankerWeights = listOf(9.0),
-                sentences = listOf(a.sentences[0], SentenceEntry(2, "other", 60)),
+                sentences = listOf(a.sentences[0], SentenceRow(2, "other", 60)),
             )
         val m = Merge.learning(a, b, noAging)
-        assertThat(m.ngrams.first { it.key == "of the" })
-            .isEqualTo(NgramEntry(2, "of the", 5.0, 120))
+        assertThat(m.ngrams.first { it.key == "of the" }).isEqualTo(NgramRow(2, "of the", 5.0, 120))
         assertThat(m.ngrams).hasSize(2)
         assertThat(m.corrections.single().score).isEqualTo(4.0)
         assertThat(m.sentences.map { it.text }).hasSize(2)
@@ -169,8 +173,8 @@ class MergeTest {
         // This device's entry is 100 ms newer: the incoming 4.0 has halved by then.
         val m =
             Merge.ngrams(
-                listOf(NgramEntry(1, "a", 4.0, 200)),
-                listOf(NgramEntry(1, "a", 4.0, 100)),
+                listOf(NgramRow(1, "a", 4.0, 200)),
+                listOf(NgramRow(1, "a", 4.0, 100)),
                 aging,
             )
         assertThat(m.single().weight).isWithin(1e-9).of(6.0)
@@ -178,8 +182,8 @@ class MergeTest {
         // And the other way round: the existing one is the older.
         val n =
             Merge.ngrams(
-                listOf(NgramEntry(1, "a", 4.0, 100)),
-                listOf(NgramEntry(1, "a", 4.0, 300)),
+                listOf(NgramRow(1, "a", 4.0, 100)),
+                listOf(NgramRow(1, "a", 4.0, 300)),
                 aging,
             )
         assertThat(n.single().weight).isWithin(1e-9).of(4.0 + 4.0 * 0.25)
@@ -191,8 +195,8 @@ class MergeTest {
         val aging = Merge.Aging(evidence = halving(100), touch = { 1.0 })
         val m =
             Merge.corrections(
-                listOf(CorrectionEntry("teh", "the", "", 2.0, 100)),
-                listOf(CorrectionEntry("teh", "the", "", 2.0, 200)),
+                listOf(CorrectionRow("teh", "the", "", 2.0, 100)),
+                listOf(CorrectionRow("teh", "the", "", 2.0, 200)),
                 aging,
             )
         assertThat(m.single().score).isWithin(1e-9).of(3.0)

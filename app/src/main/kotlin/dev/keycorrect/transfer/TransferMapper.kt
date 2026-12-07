@@ -6,46 +6,24 @@ import dev.keycorrect.core.data.EmojiVariantRow
 import dev.keycorrect.core.data.Shortcut
 import dev.keycorrect.core.data.ShortcutMode
 import dev.keycorrect.core.data.UserWord
-import dev.keycorrect.core.learning.model.BlockRow
-import dev.keycorrect.core.learning.model.CandidateWordRow
-import dev.keycorrect.core.learning.model.CasingRow
-import dev.keycorrect.core.learning.model.CorrectionRow
-import dev.keycorrect.core.learning.model.KeepRow
-import dev.keycorrect.core.learning.model.NgramRow
-import dev.keycorrect.core.learning.model.OutcomeRow
 import dev.keycorrect.core.learning.model.PersistedLearning
 import dev.keycorrect.core.learning.model.RankerWeightRow
-import dev.keycorrect.core.learning.model.SentenceRow
-import dev.keycorrect.core.learning.model.SuppressionRow
 import dev.keycorrect.core.learning.model.TouchProfileRow
 import dev.keycorrect.core.learning.model.TouchRow
-import dev.keycorrect.core.learning.model.TuneRow
-import dev.keycorrect.core.learning.model.UserWordRow
-import dev.keycorrect.core.transfer.BlockedWord
-import dev.keycorrect.core.transfer.CandidateEntry
-import dev.keycorrect.core.transfer.CasingEntry
-import dev.keycorrect.core.transfer.CorrectionEntry
 import dev.keycorrect.core.transfer.DictWord
 import dev.keycorrect.core.transfer.DictionarySection
 import dev.keycorrect.core.transfer.EmojiRecent
 import dev.keycorrect.core.transfer.EmojiVariant
-import dev.keycorrect.core.transfer.KeepEntry
-import dev.keycorrect.core.transfer.LearnedWord
 import dev.keycorrect.core.transfer.LearningSection
-import dev.keycorrect.core.transfer.NgramEntry
-import dev.keycorrect.core.transfer.OutcomeEntry
-import dev.keycorrect.core.transfer.SentenceEntry
 import dev.keycorrect.core.transfer.SettingType
 import dev.keycorrect.core.transfer.SettingValue
 import dev.keycorrect.core.transfer.SettingsSection
 import dev.keycorrect.core.transfer.ShortcutEntry
-import dev.keycorrect.core.transfer.SuppressionEntry
 import dev.keycorrect.core.transfer.TouchBucket
 import dev.keycorrect.core.transfer.TouchKeyStats
 import dev.keycorrect.core.transfer.TouchSection
 import dev.keycorrect.core.transfer.TransferBundle
 import dev.keycorrect.core.transfer.TransferManifest
-import dev.keycorrect.core.transfer.TuneEntry
 
 /** The ranker's live weights are stored under this checkpoint time. */
 private const val LIVE_RANKER = -1L
@@ -129,18 +107,8 @@ internal object TransferMapper {
                 words.map {
                     DictWord(it.word, it.frequency, it.locale, it.createdAt, it.updatedAt)
                 },
-            learnedWords =
-                l.userWords.map {
-                    LearnedWord(
-                        it.key,
-                        it.word,
-                        it.reason,
-                        it.createdAtMillis,
-                        it.removed,
-                        it.preExisting,
-                    )
-                },
-            blockedWords = l.blocks.map { BlockedWord(it.word, it.createdAtMillis) },
+            learnedWords = l.userWords,
+            blockedWords = l.blocks,
             shortcuts =
                 shortcuts.map {
                     ShortcutEntry(
@@ -156,33 +124,17 @@ internal object TransferMapper {
     fun learning(l: PersistedLearning, emoji: EmojiHistoryDump): LearningSection =
         LearningSection(
             activeClockMillis = l.activeClockMillis,
-            ngrams = l.ngrams.map { NgramEntry(it.order, it.key, it.weight, it.lastActiveMillis) },
-            corrections =
-                l.corrections.map {
-                    CorrectionEntry(it.typed, it.target, it.bucket, it.score, it.lastActiveMillis)
-                },
-            tune = l.tune.map { TuneEntry(it.prev, it.word, it.score, it.lastActiveMillis) },
+            ngrams = l.ngrams,
+            corrections = l.corrections,
+            tune = l.tune,
             wordsLearned = l.wordsLearned,
             contextCorrections = l.contextCorrections,
-            suppressions =
-                l.suppressions.map { SuppressionEntry(it.typed, it.target, it.createdAtMillis) },
-            candidates =
-                l.candidates.map {
-                    CandidateEntry(
-                        it.key,
-                        it.word,
-                        it.commitWeight,
-                        it.firstSeenMillis,
-                        it.lastSeenMillis,
-                    )
-                },
-            casing = l.casing.map { CasingEntry(it.key, it.surface, it.count) },
-            keeps =
-                l.keeps.map {
-                    KeepEntry(it.typed, it.corrected, it.count, it.firstMillis, it.lastMillis)
-                },
-            sentences = l.sentences.map { SentenceEntry(it.sessionId, it.text, it.timeMillis) },
-            outcomes = l.outcomes.map { OutcomeEntry(it.kind, it.timeMillis, it.a, it.b) },
+            suppressions = l.suppressions,
+            candidates = l.candidates,
+            casing = l.casing,
+            keeps = l.keeps,
+            sentences = l.sentences,
+            outcomes = l.outcomes,
             rankerWeights =
                 l.rankerWeights
                     .filter { it.checkpointMillis == LIVE_RANKER }
@@ -265,50 +217,24 @@ internal object TransferMapper {
         val touchRows = touch?.let(::touchRows)
         return base.copy(
             rankerUpdates = l.rankerUpdates,
-            ngrams = l.ngrams.map { NgramRow(it.order, it.key, it.weight, it.lastActiveMillis) },
-            corrections =
-                l.corrections.map {
-                    CorrectionRow(it.typed, it.target, it.bucket, it.score, it.lastActiveMillis)
-                },
-            tune = l.tune.map { TuneRow(it.prev, it.word, it.score, it.lastActiveMillis) },
+            ngrams = l.ngrams,
+            corrections = l.corrections,
+            tune = l.tune,
             wordsLearned = l.wordsLearned,
             contextCorrections = l.contextCorrections,
-            suppressions =
-                l.suppressions.map { SuppressionRow(it.typed, it.target, it.createdAtMillis) },
-            blocks = dictionary.blockedWords.map { BlockRow(it.word, it.createdAtMillis) },
-            userWords =
-                dictionary.learnedWords.map {
-                    UserWordRow(
-                        it.key,
-                        it.word,
-                        it.reason,
-                        it.createdAtMillis,
-                        it.removed,
-                        it.preExisting,
-                    )
-                },
-            candidates =
-                l.candidates.map {
-                    CandidateWordRow(
-                        it.key,
-                        it.word,
-                        it.commitWeight,
-                        it.firstSeenMillis,
-                        it.lastSeenMillis,
-                    )
-                },
+            suppressions = l.suppressions,
+            blocks = dictionary.blockedWords,
+            userWords = dictionary.learnedWords,
+            candidates = l.candidates,
             candidateSessions = if (keepAuxiliary) base.candidateSessions else emptyList(),
-            casing = l.casing.map { CasingRow(it.key, it.surface, it.count) },
+            casing = l.casing,
             touch = touchRows?.first ?: base.touch,
             touchProfiles = touchRows?.second ?: base.touchProfiles,
             rankerWeights = live + checkpoints,
-            outcomes = l.outcomes.map { OutcomeRow(it.kind, it.timeMillis, it.a, it.b) },
-            sentences = l.sentences.map { SentenceRow(it.sessionId, it.text, it.timeMillis) },
+            outcomes = l.outcomes,
+            sentences = l.sentences,
             pendingAdds = if (keepAuxiliary) base.pendingAdds else emptyList(),
-            keeps =
-                l.keeps.map {
-                    KeepRow(it.typed, it.corrected, it.count, it.firstMillis, it.lastMillis)
-                },
+            keeps = l.keeps,
         )
     }
 

@@ -8,10 +8,8 @@
     <ID>ComplexCondition:SentenceContext.kt:SentenceContext$(isApostrophe(d) || isHyphen(d)) &amp;&amp; i + 1 &lt; before.length &amp;&amp; isWordChar(before[i + 1])</ID>
     <ID>ComplexCondition:SentenceContext.kt:SentenceContext$i &gt; 0 &amp;&amp; i &lt; before.length &amp;&amp; isWordChar(before[i - 1]) &amp;&amp; isWordChar(before[i])</ID>
     <ID>ComplexCondition:TouchModel.kt:TouchModel$dx.isNaN() || dy.isNaN() || dx.isInfinite() || dy.isInfinite()</ID>
-    <ID>CyclomaticComplexMethod:Persistence.kt:JournalCodec$private fun decodeFields: LearningUpdate?</ID>
     <ID>CyclomaticComplexMethod:PersonalModel.kt:PersonalModel$private fun handle: Boolean</ID>
     <ID>CyclomaticComplexMethod:SentenceContext.kt:SentenceContext$fun lastWords: List&lt;String&gt;</ID>
-    <ID>LongMethod:Persistence.kt:JournalCodec$fun encode: String</ID>
     <ID>LongMethod:PersonalModel.kt:PersonalModel$private fun handle: Boolean</ID>
     <ID>LongParameterList:KeepCounts.kt:KeepCounts$private fun bump</ID>
     <ID>LongParameterList:NgramModel.kt:FrozenNgrams</ID>
@@ -33,11 +31,6 @@
     <ID>MagicNumber:Lexicon.kt:Lexicon$1e-9</ID>
     <ID>MagicNumber:NgramModel.kt:FrozenNgrams$1e-9</ID>
     <ID>MagicNumber:NgramModel.kt:NgramModel$3</ID>
-    <ID>MagicNumber:Persistence.kt:JournalCodec$3</ID>
-    <ID>MagicNumber:Persistence.kt:JournalCodec$4</ID>
-    <ID>MagicNumber:Persistence.kt:JournalCodec$5</ID>
-    <ID>MagicNumber:Persistence.kt:JournalCodec$6</ID>
-    <ID>MagicNumber:Persistence.kt:JournalCodec$7</ID>
     <ID>MagicNumber:PersonalModel.kt:PersonalModel$60_000L</ID>
     <ID>MagicNumber:PersonalModelConfig.kt:PersonalModelConfig$10</ID>
     <ID>MagicNumber:PersonalModelConfig.kt:PersonalModelConfig$180</ID>
