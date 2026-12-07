@@ -255,11 +255,7 @@ internal class PredictiveInput(
         val was = predictionOn
         predictionOn = computeCanPredict(profile, settings)
         syncGate()
-        if (!predictionOn) {
-            swipe = null
-            swiping = null
-            dropPendingSwipe()
-        }
+        if (!predictionOn) resetSwipe()
         if (was && !predictionOn) {
             finishAsTyped()
             prompts.cancelNever()
@@ -1208,7 +1204,10 @@ internal class PredictiveInput(
         }
     }
 
-    private fun dropPendingSwipe() {
+    /** Forgets the swiped word, a swipe in progress and one awaiting its decode. */
+    private fun resetSwipe() {
+        swipe = null
+        swiping = null
         pendingSwipe?.final?.cancel()
         pendingSwipe = null
     }
@@ -1509,10 +1508,8 @@ internal class PredictiveInput(
     }
 
     private fun resetWordState() {
-        swipe = null
-        swiping = null
+        resetSwipe()
         recorrect = null
-        dropPendingSwipe()
         clearComposing()
         editor.reset()
         latest = null

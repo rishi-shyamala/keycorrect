@@ -37,6 +37,7 @@ import java.util.concurrent.atomic.AtomicReference
  * a result back to the main thread, where [submit]'s callback runs. Failures inside the predictor
  * are logged by type only (messages could carry typed text) and produce no result.
  */
+@Suppress("TooManyFunctions") // one entry point per kind of request; the plumbing is shared
 class DecoderLoop(
     private val executor: Executor,
     private val postToMain: (Runnable) -> Unit,
@@ -257,9 +258,9 @@ class DecoderLoop(
                     .let { if (it.sequence == seq) it else it.copy(sequence = seq) }
             } catch (e: Exception) {
                 Log.w(TAG, "$what failed: ${e.javaClass.name}")
-                return null
+                null
             }
-        stats.record((System.nanoTime() - start) / NANOS_PER_MICRO)
+        if (result != null) stats.record((System.nanoTime() - start) / NANOS_PER_MICRO)
         return result
     }
 

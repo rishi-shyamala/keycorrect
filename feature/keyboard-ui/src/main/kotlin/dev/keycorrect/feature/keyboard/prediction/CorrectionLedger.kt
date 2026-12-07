@@ -79,7 +79,7 @@ internal class CorrectionLedger(
     // ---------------------------------------------------------------- what stops a correction
 
     /** The user has explicitly said to keep [word] as typed, or is putting it back. */
-    fun keepsAsTyped(word: String): Boolean = word.lowercase() in reverted || isPuttingBack(word)
+    fun keepsAsTyped(word: String): Boolean = wasKeptLiteral(word) || isPuttingBack(word)
 
     /** [word] was put back after its autocorrection was taken back: not corrected this time. */
     fun isPuttingBack(word: String): Boolean {
@@ -90,13 +90,12 @@ internal class CorrectionLedger(
             deletedCorrection(word) != null
     }
 
-    /** The user kept the literal [typed] by tapping its chip. */
     fun keepLiteral(typed: String) {
         reverted.addLast(typed.lowercase())
         while (reverted.size > MAX_REVERTED) reverted.removeFirst()
     }
 
-    /** Whether the literal chip kept [word] as typed. */
+    /** Whether the user kept [word] as typed by tapping the literal chip. */
     fun wasKeptLiteral(word: String): Boolean = word.lowercase() in reverted
 
     // ---------------------------------------------------------------- the guard
@@ -191,8 +190,7 @@ internal class CorrectionLedger(
         held = null
         val kind = t.undone
         t.undone = null
-        memory.remove(t)
-        if (edit?.tracked === t) edit?.tracked = null
+        forgetTracked(t)
         if (kind == null || !learn.open) return
         learn.emit(
             AutocorrectReverted(
@@ -216,6 +214,10 @@ internal class CorrectionLedger(
         val t = held ?: return
         held = null
         t.undone = null
+        forgetTracked(t)
+    }
+
+    private fun forgetTracked(t: Tracked) {
         memory.remove(t)
         if (edit?.tracked === t) edit?.tracked = null
     }
@@ -311,10 +313,13 @@ internal class CorrectionLedger(
     private fun deletedCorrection(typed: String?, context: List<String>? = null): Tracked? {
         if (!learn.open || typed != null && typed.isEmpty()) return null
         if (!cache.beforeReadable || !cache.afterKnown) return null
-        val now = learn.now()
         if (memory.size == 0) return null
         return memory
-            .autocorrections({ context ?: SentenceContext.lastWords(cache.before) }, typed, now)
+            .autocorrections(
+                { context ?: SentenceContext.lastWords(cache.before) },
+                typed,
+                learn.now(),
+            )
             .firstOrNull { !standsInText(it) }
     }
 
