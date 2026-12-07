@@ -420,8 +420,11 @@ class ClassicEngine(
     // ------------------------------------------------------------------ typing a word
 
     private fun predictWord(request: PredictRequest, stale: () -> Boolean): RankedPrediction {
-        val text = request.composing.text
+        val input = request.composing
+        val text = input.text
         val key = Text.key(text)
+        val field = request.context.field
+        val scoring = config.scoring
         lexicon.refresh()
         val shortcut = lexicon.shortcutFor(key)?.let { shortcutCandidate(it, 0f) }
 
@@ -437,52 +440,7 @@ class ClassicEngine(
         lm.setContext(request.context.before)
         val sentenceInitial = lm.atSentenceStart
         val right = lm.parseRightContext(request.context.after)
-        val decoded = decodedWord(request, text, key, right, stale) ?: return RankedPrediction.Empty
-        return finishWord(request, decoded, shortcut, sentenceInitial, right)
-    }
-
-    /**
-     * The decode of [request]'s word up to the language-model bonus (trie search, spatial scoring,
-     * the ranker), or null when the input moved on. [PredictRequest.lmBonus] and the strip length
-     * only shape what [finishWord] does with it, so the decode of the same input, personalization
-     * snapshot, user words and touch model is reused ([lastDecode]): the reranker's re-decodes cost
-     * the finishing step, not a second search.
-     */
-    private fun decodedWord(
-        request: PredictRequest,
-        text: String,
-        key: String,
-        right: Int,
-        stale: () -> Boolean,
-    ): WordDecode? {
-        val id =
-            DecodeKey(
-                request.copy(lmBonus = emptyMap(), maxCandidates = 0),
-                pers,
-                lexicon.version,
-                touchCorrection(),
-                if (active) touchKey() else null,
-            )
-        return lastDecode?.takeIf { it.key == id }
-            ?: computeDecode(id, request, text, right, stale)?.also { lastDecode = it }
-    }
-
-    private fun computeDecode(
-        id: DecodeKey,
-        request: PredictRequest,
-        text: String,
-        right: Int,
-        stale: () -> Boolean,
-    ): WordDecode? {
-        bindScorer(request, id)
-        val key = Text.key(text)
-        val lit = literalOf(text, key, right)
-        val ranked = rankedWord(text, key, right, lit.node, stale) ?: return null
-        return WordDecode(id, rankWithLearning(lit, ranked), ranked)
-    }
-
-    private fun bindScorer(request: PredictRequest, id: DecodeKey) {
-        val tk = id.touchKey
+        val tk = if (active) touchKey() else null
         val unit =
             if (tk != null) {
                 object : KeyUnitOffsets {
@@ -491,142 +449,126 @@ class ClassicEngine(
                     override fun sigmaScale(key: Char) = pers.touchSigmaScale(tk, key)
                 }
             } else null
-        val model =
-            spatialModels.get(request.layout, id.touch, unit, if (unit != null) pers else null, tk)
-        scorer.bind(model, request.composing)
-    }
+        scorer.bind(
+            spatialModels.get(
+                request.layout,
+                touchCorrection(),
+                unit,
+                if (unit != null) pers else null,
+                tk,
+            ),
+            input,
+        )
 
-    /** The literal: what the user typed, scored like any candidate. */
-    private fun literalOf(text: String, key: String, right: Int): LiteralInfo {
-        var node = dictionary.findNode(key)
-        if (node >= 0 && !dictionary.isTerminal(node)) node = -1
-        val isUser = lexicon.containsWord(key)
-        var base = if (config.scoring.oovBackoff) lm.oovLogProbInContext() else lm.oovLogProb
-        var lmScore = lm.blend(base, text)
-        var rightLm = if (right >= 0) lm.rightLogProb(-1, right) else 0f
-        if (node >= 0) {
-            lmScore = Float.NEGATIVE_INFINITY
-            for (j in 0 until dictionary.wordIdCountAt(node)) {
-                val id = dictionary.wordIdAt(node, j)
-                val b = lm.baseLogProb(id)
-                val v = lm.blend(b, dictionary.word(id))
-                if (v > lmScore) {
-                    lmScore = v
-                    base = b
-                    if (right >= 0) rightLm = lm.rightLogProb(id, right)
+        // The literal: what the user typed, scored like any candidate.
+        var literalNode = dictionary.findNode(key)
+        if (literalNode >= 0 && !dictionary.isTerminal(literalNode)) literalNode = -1
+        val literalIsUser = lexicon.containsWord(key)
+        var literalBase = if (scoring.oovBackoff) lm.oovLogProbInContext() else lm.oovLogProb
+        var literalLm = lm.blend(literalBase, text)
+        var literalRight = if (right >= 0) lm.rightLogProb(-1, right) else 0f
+        if (literalNode >= 0) {
+            literalLm = Float.NEGATIVE_INFINITY
+            for (j in 0 until dictionary.wordIdCountAt(literalNode)) {
+                val id = dictionary.wordIdAt(literalNode, j)
+                val base = lm.baseLogProb(id)
+                val v = lm.blend(base, dictionary.word(id))
+                if (v > literalLm) {
+                    literalLm = v
+                    literalBase = base
+                    if (right >= 0) literalRight = lm.rightLogProb(id, right)
                 }
             }
-        } else if (isUser && config.user.wordLogProb > base) {
-            base = config.user.wordLogProb
-            lmScore = lm.blend(base, text)
+        } else if (literalIsUser && config.user.wordLogProb > literalBase) {
+            literalBase = config.user.wordLogProb
+            literalLm = lm.blend(literalBase, text)
         }
-        val spatial = scorer.literalLogLikelihood()
-        val breakdown = literalBreakdown(spatial, lmScore, rightLm).copy(userLm = lmScore - base)
-        val literal = RankedCandidate(text, breakdown.total(config.scoring), breakdown, -1)
-        return LiteralInfo(literal, node, isUser, spatial)
-    }
+        val literalBreakdown =
+            literalBreakdown(scorer.literalLogLikelihood(), literalLm, literalRight)
+                .copy(userLm = literalLm - literalBase)
+        var literal = RankedCandidate(text, literalBreakdown.total(scoring), literalBreakdown, -1)
 
-    /** The searched candidates, best first, or null when the input moved on. */
-    private fun rankedWord(
-        text: String,
-        key: String,
-        right: Int,
-        literalNode: Int,
-        stale: () -> Boolean,
-    ): ArrayList<RankedCandidate>? {
-        if (stale() || !search.run(scorer, literalNode, stale)) return null
+        if (stale()) return RankedPrediction.Empty
+        if (!search.run(scorer, literalNode, stale)) return RankedPrediction.Empty
+
         val ranked = ArrayList<RankedCandidate>(search.resultCount + 8)
         collectDictionaryCandidates(text, right, ranked)
         collectUserCandidates(text, key, right, ranked)
-        return if (stale()) null else ranked.also { it.sortWith(RANK_ORDER) }
-    }
-
-    /** Adds the ranker's learned score to the literal and [ranked] (re-sorted in place). */
-    private fun rankWithLearning(
-        lit: LiteralInfo,
-        ranked: MutableList<RankedCandidate>,
-    ): LiteralInfo {
-        if (!active) return lit
-        for (i in ranked.indices) ranked[i].rank = i
-        val literal = lit.literal.let { it.withScore(it.score + rankerScore(it, lit.isUser)) }
-        for (i in ranked.indices) {
-            val c = ranked[i]
-            ranked[i] =
-                c.withScore(c.score + rankerScore(c, c.source == CandidateSource.UserDictionary))
-        }
+        if (stale()) return RankedPrediction.Empty
         ranked.sortWith(RANK_ORDER)
-        return lit.copy(literal = literal)
-    }
-
-    /** What makes a [WordDecode] reusable: the same input and the same models behind it. */
-    private data class DecodeKey(
-        val request: PredictRequest,
-        val pers: Personalization,
-        val lexiconVersion: Int,
-        val touch: TouchCorrection,
-        val touchKey: String?,
-    ) {
-        // Identity for the models, equality for the request.
-        override fun equals(other: Any?) =
-            other is DecodeKey &&
-                request == other.request &&
-                pers === other.pers &&
-                lexiconVersion == other.lexiconVersion &&
-                touch === other.touch &&
-                touchKey == other.touchKey
-
-        override fun hashCode() = request.hashCode()
-    }
-
-    /** The typed word as a candidate, with where it sits in the dictionary and its touch fit. */
-    private data class LiteralInfo(
-        val literal: RankedCandidate,
-        val node: Int,
-        val isUser: Boolean,
-        val spatial: Float,
-    )
-
-    /** What [decodedWord] shares between decodes of one input; see there. */
-    private class WordDecode(
-        val key: DecodeKey,
-        val lit: LiteralInfo,
-        /** Ranked best first, before the bonus; never modified after it was stored. */
-        val ranked: List<RankedCandidate>,
-    )
-
-    private var lastDecode: WordDecode? = null
-
-    /**
-     * The result for [request] from [decoded]: applies [PredictRequest.lmBonus], then the split,
-     * the strip, the autocorrect decision and the phrase.
-     */
-    private fun finishWord(
-        request: PredictRequest,
-        decoded: WordDecode,
-        shortcut: RankedCandidate?,
-        sentenceInitial: Boolean,
-        right: Int,
-    ): RankedPrediction {
-        val text = request.composing.text
-        val key = Text.key(text)
-        val lit = decoded.lit
-        val ranked = ArrayList(decoded.ranked)
-        val literal = withBonus(request, lit, ranked)
-        val known = lit.node >= 0 || lit.isUser
-        if (!known) addContraction(key, text, literal, ranked)
+        if (active) {
+            for (i in ranked.indices) ranked[i].rank = i
+            literal = literal.withScore(literal.score + rankerScore(literal, literalIsUser))
+            for (i in ranked.indices) {
+                val c = ranked[i]
+                ranked[i] =
+                    c.withScore(
+                        c.score + rankerScore(c, c.source == CandidateSource.UserDictionary)
+                    )
+            }
+            ranked.sortWith(RANK_ORDER)
+        }
+        if (request.lmBonus.isNotEmpty()) {
+            literal =
+                if (
+                    (literalNode >= 0 || literalIsUser) && !config.autocorrect.lmReplacesRealWords
+                ) {
+                    // A real word keeps at least the best candidate's bonus: the model may reorder
+                    // the suggestions but never talk the autocorrect out of a correct spelling.
+                    val best = maxFinite(request.lmBonus.values)
+                    val own = request.lmBonus[text]?.takeIf { it.isFinite() } ?: 0f
+                    literal.withScore(literal.score + maxOf(own, best))
+                } else {
+                    literal.withBonus(request.lmBonus)
+                }
+            applyBonus(ranked, request.lmBonus)
+        }
+        if (literalNode < 0 && !literalIsUser) addContraction(key, text, literal, ranked)
         // No search at all where candidates and the strip are suppressed (email, URL fields).
         val split =
-            if (!known && splitAllowed(key, request.context.field)) {
-                splitCandidate(key, text, right, lit.spatial)
+            if (literalNode < 0 && !literalIsUser && splitAllowed(key, field)) {
+                splitCandidate(key, text, right, scorer.literalLogLikelihood())
             } else null
         if (split != null && !crowdsOutCompletion(split, ranked)) {
             ranked.add(split)
             ranked.sortWith(RANK_ORDER)
         }
+
+        // Candidate strip: shortcut first, then the capitalised pronoun fix, then the ranking.
+        val out = ArrayList<RankedCandidate>(request.maxCandidates)
+        if (shortcut != null) out.add(shortcut)
         val pronoun = capitalizedPronoun(key, text, literal, ranked.firstOrNull())
-        val out = stripOf(request, shortcut, pronoun, ranked)
+        if (pronoun != null) out.add(pronoun)
+        for (c in ranked) {
+            if (out.size >= request.maxCandidates) break
+            if (c.text != text) out.add(c)
+        }
+
         val decision =
-            decisionOf(request, lit.copy(literal = literal), pronoun, ranked, sentenceInitial)
+            if (
+                pronoun != null &&
+                    request.autocorrectAllowed &&
+                    !autocorrectPolicy.blocksField(field)
+            ) {
+                AutocorrectDecision(pronoun, null)
+            } else {
+                // Suppressed pairs stay in the strip but veto autocorrect for this word.
+                autocorrectPolicy.decide(
+                    AutocorrectInput(
+                        literal = text,
+                        literalScore = literal.score,
+                        literalIsDictionaryWord = literalNode >= 0,
+                        literalIsUserWord = literalIsUser,
+                        candidates = ranked.filter { it.text != text && !it.isSplit },
+                        field = field,
+                        allowed = request.autocorrectAllowed,
+                        sentenceInitial = sentenceInitial,
+                        thresholdDelta = pers.autocorrectThresholdDelta,
+                        isSuppressed = { pers.isSuppressed(text, it) },
+                    ),
+                    random ?: wordRandom(text, request.context.before),
+                )
+            }
         val autocorrect =
             if (pronoun != null) {
                 decision.chosen
@@ -640,87 +582,21 @@ class ClassicEngine(
                 }
             }
         val runnerUp = if (autocorrect === decision.chosen) decision.runnerUp else null
-        return RankedPrediction(literal, out, autocorrect, phraseOf(request, ranked), runnerUp)
-    }
 
-    /** The literal and [ranked] (in place) with the request's language-model bonus added. */
-    private fun withBonus(
-        request: PredictRequest,
-        lit: LiteralInfo,
-        ranked: MutableList<RankedCandidate>,
-    ): RankedCandidate {
-        val bonus = request.lmBonus
-        if (bonus.isEmpty()) return lit.literal
-        val literal =
-            if ((lit.node >= 0 || lit.isUser) && !config.autocorrect.lmReplacesRealWords) {
-                // A real word keeps at least the best candidate's bonus: the model may reorder
-                // the suggestions but never talk the autocorrect out of a correct spelling.
-                val own = bonus[lit.literal.text]?.takeIf { it.isFinite() } ?: 0f
-                lit.literal.withScore(lit.literal.score + maxOf(own, maxFinite(bonus.values)))
-            } else {
-                lit.literal.withBonus(bonus)
+        var phrase: Candidate? = null
+        if (request.maxPhraseWords >= 2 && !autocorrectPolicy.blocksField(field)) {
+            val base = ranked.firstOrNull { it.wordId >= 0 && it.text != text }
+            if (base != null) {
+                phrase =
+                    buildPhrase(
+                        base.text,
+                        base.wordId,
+                        anchoredLogProb = 0f,
+                        request.maxPhraseWords,
+                    )
             }
-        applyBonus(ranked, bonus)
-        return literal
-    }
-
-    /** Candidate strip: shortcut first, then the capitalised pronoun fix, then the ranking. */
-    private fun stripOf(
-        request: PredictRequest,
-        shortcut: RankedCandidate?,
-        pronoun: RankedCandidate?,
-        ranked: List<RankedCandidate>,
-    ): List<RankedCandidate> {
-        val out = ArrayList<RankedCandidate>(request.maxCandidates)
-        if (shortcut != null) out.add(shortcut)
-        if (pronoun != null) out.add(pronoun)
-        for (c in ranked) {
-            if (out.size >= request.maxCandidates) break
-            if (c.text != request.composing.text) out.add(c)
         }
-        return out
-    }
-
-    private fun decisionOf(
-        request: PredictRequest,
-        lit: LiteralInfo,
-        pronoun: RankedCandidate?,
-        ranked: List<RankedCandidate>,
-        sentenceInitial: Boolean,
-    ): AutocorrectDecision {
-        val text = request.composing.text
-        val field = request.context.field
-        if (
-            pronoun != null && request.autocorrectAllowed && !autocorrectPolicy.blocksField(field)
-        ) {
-            return AutocorrectDecision(pronoun, null)
-        }
-        // Suppressed pairs stay in the strip but veto autocorrect for this word.
-        return autocorrectPolicy.decide(
-            AutocorrectInput(
-                literal = text,
-                literalScore = lit.literal.score,
-                literalIsDictionaryWord = lit.node >= 0,
-                literalIsUserWord = lit.isUser,
-                candidates = ranked.filter { it.text != text && !it.isSplit },
-                field = field,
-                allowed = request.autocorrectAllowed,
-                sentenceInitial = sentenceInitial,
-                thresholdDelta = pers.autocorrectThresholdDelta,
-                isSuppressed = { pers.isSuppressed(text, it) },
-            ),
-            random ?: wordRandom(text, request.context.before),
-        )
-    }
-
-    private fun phraseOf(request: PredictRequest, ranked: List<RankedCandidate>): Candidate? {
-        val wanted =
-            request.maxPhraseWords >= 2 && !autocorrectPolicy.blocksField(request.context.field)
-        val text = request.composing.text
-        val base = if (wanted) ranked.firstOrNull { it.wordId >= 0 && it.text != text } else null
-        return base?.let {
-            buildPhrase(it.text, it.wordId, anchoredLogProb = 0f, request.maxPhraseWords)
-        }
+        return RankedPrediction(literal, out, autocorrect, phrase, runnerUp)
     }
 
     /** True if the unknown [key] is an apostrophe-less contraction ("dont"): never split. */

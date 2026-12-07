@@ -140,40 +140,4 @@ class LmBonusTest {
             )
         assertThat(same).isEqualTo(plain)
     }
-
-    /**
-     * The reranker's wide and bonus re-decodes reuse the first decode; the result must not change.
-     */
-    @Test
-    fun aRedecodeAfterTheFirstGivesWhatAFreshEngineGives() {
-        for (word in listOf("helli", "form", "teh", "frend", "wherre", "dont")) {
-            val first = engine.predictNow(request(TestKeyboard.typed(word)))
-            val wide = engine.predictNow(request(TestKeyboard.typed(word), maxCandidates = 8))
-            val bonus = wide.texts().withIndex().associate { (i, text) -> text to 3f - i }
-            val shared = engine.predictNow(request(TestKeyboard.typed(word), bonus = bonus))
-            val fresh = ClassicEngine(TestDictionary.dictionary)
-            assertThat(first).isEqualTo(fresh.predictNow(request(TestKeyboard.typed(word))))
-            assertThat(wide)
-                .isEqualTo(fresh.predictNow(request(TestKeyboard.typed(word), maxCandidates = 8)))
-            assertThat(shared)
-                .isEqualTo(
-                    ClassicEngine(TestDictionary.dictionary)
-                        .predictNow(request(TestKeyboard.typed(word), bonus = bonus))
-                )
-        }
-    }
-
-    @Test
-    fun theReusedDecodeFollowsTheUserWords() {
-        var words = emptyList<String>()
-        val live = ClassicEngine(TestDictionary.dictionary, userWords = { words })
-        val before = live.predictNow(request(TestKeyboard.typed("helli")))
-        words = listOf("helli")
-        val after = live.predictNow(request(TestKeyboard.typed("helli"), maxCandidates = 8))
-        val fresh =
-            ClassicEngine(TestDictionary.dictionary, userWords = { words })
-                .predictNow(request(TestKeyboard.typed("helli"), maxCandidates = 8))
-        assertThat(after).isEqualTo(fresh)
-        assertThat(after).isNotEqualTo(before)
-    }
 }
